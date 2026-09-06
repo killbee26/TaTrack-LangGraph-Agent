@@ -1,0 +1,455 @@
+# =============================================================================
+# data_dictionary.skills.yaml
+# Child tables hanging off `candidates`, plus the lookup/junction pairs.
+# Merged with the other fragments at build time by dictionary.py.
+# =============================================================================
+
+version: 2
+
+tables:
+
+  # ===========================================================================
+  skill_wise_experience:
+    entity: candidate
+    grain: One row per candidate per skill.
+    description: >
+      A candidate's years of experience broken down for each individual skill.
+      This is the table that answers "5+ years of Java" - the skill name and
+      the year count live on the SAME row, so both conditions must be applied
+      inside one subquery against that row.
+    use_when: >
+      Use whenever a question pairs a technology with a duration ("3 years of
+      Python", "at least 5 years in AWS"). If the question names a skill with
+      no duration, this table still works and is preferred over `skills`
+      because it also carries the year count.
+    synonyms: [skill experience, years per skill, skill with experience,
+               technology experience, how long they have used]
+    relationship:
+      to: candidates
+      kind: has_many
+      via: skill_wise_experience.candidate_id = candidates.id
+    caveats:
+      - >
+        One candidate has many rows. Two different skills are two SEPARATE
+        EXISTS subqueries - ANDing both name conditions inside one subquery
+        can never match, because one row holds one skill.
+      - >
+        `experience` is stored as text and MUST be cast for comparison.
+      - >
+        Skill names are free text with wide variation - "Java", "Core Java",
+        "Java (8)", "JavaScript". Match on word boundaries, or a search for
+        Java also returns JavaScript developers.
+    columns:
+      id:
+        role: key
+        label: Row ID
+        type: integer
+      candidate_id:
+        role: key
+        label: Candidate reference
+        type: integer
+        description: Joins to candidates.id.
+      name:
+        role: primary
+        label: Skill name
+        type: text
+        description: >
+          The technology, tool, language, or professional skill. Free text as
+          written on the resume.
+        synonyms: [skill, technology, tech, tool, language, framework, stack,
+                   knows, proficient in, experience in]
+        high_cardinality: true
+      experience:
+        role: primary
+        label: Years in this skill
+        type: numeric_text
+        cast_to: 'DECIMAL(20,4)'
+        unit: years
+        description: >
+          Years of experience in this specific skill. Pairs with `name` on the
+          same row.
+        synonyms: [years, years of experience, yoe, how long, duration, experience]
+        caveats:
+          - Stored as text; cast before comparing.
+
+  # ===========================================================================
+  domain_wise_experience:
+    entity: candidate
+    grain: One row per candidate per industry domain.
+    description: >
+      A candidate's years of experience per industry or professional domain -
+      for example fintech, healthcare, telecom. Structurally identical to
+      skill_wise_experience but about sectors, not technologies.
+    use_when: >
+      Use when the question is about industry or sector experience ("8 years
+      in banking", "healthcare background"), not about a technology.
+    synonyms: [domain experience, industry experience, sector experience,
+               vertical experience, years in industry]
+    relationship:
+      to: candidates
+      kind: has_many
+      via: domain_wise_experience.candidate_id = candidates.id
+    caveats:
+      - Same-row pairing and text-cast rules as skill_wise_experience.
+    columns:
+      id: {role: key, label: Row ID, type: integer}
+      candidate_id: {role: key, label: Candidate reference, type: integer}
+      name:
+        role: primary
+        label: Domain name
+        type: text
+        description: The industry or professional domain.
+        synonyms: [domain, industry, sector, vertical, space, field]
+      experience:
+        role: primary
+        label: Years in this domain
+        type: numeric_text
+        cast_to: 'DECIMAL(20,4)'
+        unit: years
+        description: Years of experience in this domain.
+        synonyms: [years, experience, how long]
+
+  # ===========================================================================
+  title_wise_experience:
+    entity: candidate
+    grain: One row per candidate per job title.
+    description: >
+      A candidate's years of experience per professional title or role - for
+      example "Senior Engineer", "Engineering Manager".
+    use_when: >
+      Use for questions about time spent in a ROLE ("5 years as a team lead"),
+      as opposed to a technology or an industry.
+    synonyms: [title experience, role experience, years as, time in role]
+    relationship:
+      to: candidates
+      kind: has_many
+      via: title_wise_experience.candidate_id = candidates.id
+    columns:
+      id: {role: key, label: Row ID, type: integer}
+      candidate_id: {role: key, label: Candidate reference, type: integer}
+      name:
+        role: primary
+        label: Title name
+        type: text
+        description: The professional title or role held.
+        synonyms: [title, role, position, designation, worked as, served as]
+      experience:
+        role: primary
+        label: Years in this title
+        type: numeric_text
+        cast_to: 'DECIMAL(20,4)'
+        unit: years
+        description: Years spent in this role.
+        synonyms: [years, experience, how long]
+
+  # ===========================================================================
+  skills:
+    entity: candidate
+    grain: One row per candidate per skill name.
+    description: >
+      A plain list of a candidate's technical and professional skills, with no
+      year counts.
+    use_when: >
+      Prefer skill_wise_experience, which carries the same names plus
+      durations. Use this table only when listing every skill a candidate has,
+      or when skill_wise_experience is empty for that person.
+    synonyms: [skills, skill list, technologies, tech stack, capabilities]
+    relationship:
+      to: candidates
+      kind: has_many
+      via: skills.candidate_id = candidates.id
+    columns:
+      id: {role: key, label: Row ID, type: integer}
+      candidate_id: {role: key, label: Candidate reference, type: integer}
+      name:
+        role: primary
+        label: Skill name
+        type: text
+        description: A technical or professional skill.
+        synonyms: [skill, technology, tool, knows]
+        high_cardinality: true
+
+  # ===========================================================================
+  soft_skills:
+    entity: candidate
+    grain: One row per candidate per soft skill.
+    description: >
+      Non-technical, interpersonal skills - leadership, communication,
+      stakeholder management and similar.
+    use_when: >
+      Use only when the question is explicitly about interpersonal or
+      behavioural qualities. Technical skills live in skills and
+      skill_wise_experience.
+    synonyms: [soft skills, interpersonal skills, people skills, behavioural skills]
+    relationship:
+      to: candidates
+      kind: has_many
+      via: soft_skills.candidate_id = candidates.id
+    columns:
+      id: {role: key, label: Row ID, type: integer}
+      candidate_id: {role: key, label: Candidate reference, type: integer}
+      name:
+        role: primary
+        label: Soft skill name
+        type: text
+        description: An interpersonal or behavioural skill.
+        synonyms: [soft skill, communication, leadership, teamwork]
+
+  # ===========================================================================
+  experiences:
+    entity: candidate
+    grain: One row per candidate per job held.
+    description: >
+      A candidate's employment history: each company worked at, the title
+      held, the dates, and a free-text description of the work.
+    use_when: >
+      Use for questions about employment history and career path - "worked at
+      Google", "has been a manager", "changed jobs recently". For the CURRENT
+      employer only, candidates.current_company is simpler.
+    synonyms: [experience, work history, employment history, jobs, past roles,
+               career, worked at, previous companies]
+    relationship:
+      to: candidates
+      kind: has_many
+      via: experiences.candidate_id = candidates.id
+    caveats:
+      - >
+        A null end_date usually means the role is current, but this is not
+        guaranteed - treat it as a strong hint, not a fact.
+      - Many candidates have several rows; use EXISTS, not a join, when filtering.
+    default_filters:
+      - 'experiences.deleted_at IS NULL'
+    columns:
+      id: {role: key, label: Row ID, type: integer}
+      candidate_id: {role: key, label: Candidate reference, type: integer}
+      company:
+        role: primary
+        label: Company worked at
+        type: text
+        description: Employer name for this period of employment.
+        synonyms: [company, employer, worked at, firm, organisation]
+      title:
+        role: primary
+        label: Job title held
+        type: text
+        description: The candidate's title in this role.
+        synonyms: [title, role, position, was a, worked as]
+      location:
+        role: support
+        label: Job location
+        type: text
+        description: Where this job was based.
+        synonyms: [location, city, where]
+      description:
+        role: support
+        label: Role description
+        type: long_text
+        description: >
+          Free-text account of responsibilities and achievements. Good for
+          semantic search ("led a migration"), poor for filtering.
+        synonyms: [description, responsibilities, what they did, achievements]
+      start_date:
+        role: primary
+        label: Job start date
+        type: date
+        description: When the candidate started this role.
+        synonyms: [start date, joined, from, since]
+      end_date:
+        role: primary
+        label: Job end date
+        type: date
+        description: When they left. Null usually means still employed there.
+        synonyms: [end date, left, until, till, current]
+      deleted_at: {role: system, label: Soft delete timestamp, type: datetime}
+
+  # ===========================================================================
+  qualifications:
+    entity: candidate
+    grain: One row per candidate per qualification.
+    description: >
+      A candidate's education: degrees earned, institutions attended, field of
+      study, grades, and dates.
+    use_when: >
+      Use for questions about education, degrees, universities, or fields of
+      study.
+    synonyms: [education, qualifications, degrees, university, college, school,
+               studied, academic background]
+    relationship:
+      to: candidates
+      kind: has_many
+      via: qualifications.candidate_id = candidates.id
+    default_filters:
+      - 'qualifications.deleted_at IS NULL'
+    columns:
+      id: {role: key, label: Row ID, type: integer}
+      candidate_id: {role: key, label: Candidate reference, type: integer}
+      degree_name:
+        role: primary
+        label: Degree
+        type: text
+        description: Name of the degree or qualification earned.
+        synonyms: [degree, qualification, bachelors, masters, phd, mba, btech]
+      school:
+        role: primary
+        label: Institution
+        type: text
+        description: University, college, or school attended.
+        synonyms: [school, university, college, institution, alma mater, studied at]
+      field_of_study:
+        role: primary
+        label: Field of study
+        type: text
+        description: Subject or major studied.
+        synonyms: [field of study, major, subject, discipline, studied]
+      grade:
+        role: support
+        label: Grade
+        type: text
+        description: Grade, GPA, or classification achieved. Free text.
+        synonyms: [grade, gpa, cgpa, marks, class, result]
+      start_date: {role: support, label: Study start date, type: date,
+                   synonyms: [started studying, from]}
+      end_date:
+        role: primary
+        label: Graduation date
+        type: date
+        description: When the qualification was completed.
+        synonyms: [graduated, graduation, completed, finished, year of passing]
+      description: {role: support, label: Description, type: long_text}
+      activities_and_societies: {role: support, label: Activities and societies, type: text,
+                                 synonyms: [activities, societies, clubs]}
+      deleted_at: {role: system, label: Soft delete timestamp, type: datetime}
+
+  # ===========================================================================
+  certifications:
+    entity: candidate
+    grain: One row per candidate per certification.
+    description: >
+      Professional certifications and licences held by a candidate, with the
+      issuing authority and validity dates.
+    use_when: >
+      Use for questions naming a certification (AWS Certified, PMP, CISSP) or
+      asking who is certified in something.
+    synonyms: [certifications, certificates, licences, credentials, certified,
+               accreditation]
+    relationship:
+      to: candidates
+      kind: has_many
+      via: certifications.candidate_id = candidates.id
+    default_filters:
+      - 'certifications.deleted_at IS NULL'
+    columns:
+      id: {role: key, label: Row ID, type: integer}
+      candidate_id: {role: key, label: Candidate reference, type: integer}
+      name:
+        role: primary
+        label: Certification name
+        type: text
+        description: Name of the certification or licence.
+        synonyms: [certification, certificate, credential, licence, certified in]
+      authority:
+        role: primary
+        label: Issuing authority
+        type: text
+        description: The body that issued the certification.
+        synonyms: [authority, issuer, issued by, awarding body]
+      start_date: {role: support, label: Issued date, type: date,
+                   synonyms: [issued, obtained, earned]}
+      end_date: {role: support, label: Expiry date, type: date,
+                 synonyms: [expires, expiry, valid until]}
+      deleted_at: {role: system, label: Soft delete timestamp, type: datetime}
+
+  # ===========================================================================
+  languages:
+    entity: candidate
+    grain: One row per language (lookup table).
+    description: >
+      Master list of spoken languages. Linked to candidates through the
+      candidate_language junction table.
+    use_when: >
+      Use for questions about spoken or written languages. Always reached via
+      candidate_language - there is no direct candidate_id here.
+    synonyms: [languages, spoken languages, speaks, fluent in, multilingual]
+    relationship:
+      to: candidates
+      kind: many_to_many
+      through: candidate_language
+      via: candidate_language.candidate_id = candidates.id AND candidate_language.language_id = languages.id
+    default_filters:
+      - 'languages.deleted_at IS NULL'
+    columns:
+      id: {role: key, label: Language ID, type: integer}
+      name:
+        role: primary
+        label: Language name
+        type: text
+        description: Name of the language.
+        synonyms: [language, speaks, fluent in, tongue]
+        enumerable: true
+      deleted_at: {role: system, label: Soft delete timestamp, type: datetime}
+
+  candidate_language:
+    entity: candidate
+    grain: One row per candidate per language.
+    description: Junction table linking candidates to the languages they speak.
+    use_when: Traversal only; never the driving table of a query.
+    junction:
+      left: {table: candidates, key: candidate_id}
+      right: {table: languages, key: language_id}
+    synonyms: [candidate languages]
+    columns:
+      candidate_id: {role: key, label: Candidate reference, type: integer}
+      language_id: {role: key, label: Language reference, type: integer}
+
+  # ===========================================================================
+  tags:
+    entity: candidate
+    grain: One row per tag (lookup table).
+    description: >
+      Recruiter-defined labels that can be attached to candidates for their
+      own categorisation - for example "priority", "do not contact", "referred".
+    use_when: >
+      Use when the question mentions a tag, label, or recruiter categorisation.
+      Reached via candidate_tag.
+    synonyms: [tags, labels, markers, flags, categorised as, tagged]
+    relationship:
+      to: candidates
+      kind: many_to_many
+      through: candidate_tag
+      via: candidate_tag.candidate_id = candidates.id AND candidate_tag.tag_id = tags.id
+    caveats:
+      - >
+        Tags are created ad hoc by recruiters. A tag the user names may simply
+        not exist - check before reporting "no candidates match".
+    default_filters:
+      - 'tags.deleted_at IS NULL'
+    columns:
+      id: {role: key, label: Tag ID, type: integer}
+      name:
+        role: primary
+        label: Tag name
+        type: text
+        description: The tag label.
+        synonyms: [tag, label, tagged, marked as]
+        enumerable: true
+      description: {role: support, label: Tag description, type: text}
+      is_active:
+        role: support
+        label: Tag is active
+        type: boolean
+        description: Whether the tag is still in use.
+        synonyms: [active, in use]
+      deleted_at: {role: system, label: Soft delete timestamp, type: datetime}
+
+  candidate_tag:
+    entity: candidate
+    grain: One row per candidate per tag.
+    description: Junction table linking candidates to recruiter-defined tags.
+    use_when: Traversal only; never the driving table of a query.
+    junction:
+      left: {table: candidates, key: candidate_id}
+      right: {table: tags, key: tag_id}
+    synonyms: [candidate tags]
+    columns:
+      candidate_id: {role: key, label: Candidate reference, type: integer}
+      tag_id: {role: key, label: Tag reference, type: integer}

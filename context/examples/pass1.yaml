@@ -1,0 +1,153 @@
+# =============================================================================
+# examples/pass1.yaml
+# Five seed examples covering the shapes we've discussed and your real questions.
+# =============================================================================
+
+- id: hired_count_all_searches
+  question: "give me count of hired candidates across all searches"
+  # Your users say "search" for a project (is_public=0). Masking would strip
+  # "hired" (a status literal); we KEEP it because it's schema-anchored — it
+  # matches a candidate_statuses.name value. Same reason we keep "all searches"
+  # rather than parameterising it.
+  normalized: "count of hired candidates across all searches"
+  thought: |
+    "Searches" in this business means projects where is_public = 0 (internal
+    candidate searches, as opposed to public job postings). "Hired" is a
+    candidate_statuses.name value reached through candidate_project.
+    A candidate can be hired on multiple searches, so COUNT(DISTINCT candidate_id)
+    to count people, not pipeline rows.
+  sql: |
+    SELECT COUNT(DISTINCT cp.candidate_id) AS hired_candidates
+    FROM candidate_project cp
+    JOIN candidates c    ON c.id = cp.candidate_id
+    JOIN projects  p     ON p.id = cp.project_id
+    JOIN candidate_statuses cs ON cs.id = cp.candidate_status_id
+    WHERE c.deleted_at IS NULL
+      AND p.deleted_at IS NULL
+      AND p.is_public = 0
+      AND LOWER(cs.name) = 'hired';
+  tables: [candidate_project, candidates, projects, candidate_statuses]
+  tags: [aggregate, distinct_count, status, search_vs_posting]
+  complexity: medium
+
+
+- id: cxo_level_contacts
+  question: "give me count of cxo level contacts"
+  # "contacts" here means candidates (the entity has "contact" as a synonym).
+  # "cxo" is a role pattern — CEO, CTO, CFO, CIO, COO, etc. Two columns hold
+  # a title: current_position (free text) and ai_title (normalised). Checking
+  # both catches more real people.
+  normalized: "count of cxo level {entity}"
+  thought: |
+    "Contacts" is a synonym for candidates in this system.
+    "CxO level" means top-executive titles — CEO, CTO, CFO, CIO, COO, CMO
+    and variants. Current title lives in candidates.current_position (raw
+    text) and candidates.ai_title (AI-normalised). Match on both so we don't
+    miss records where one is populated but the other isn't. Word boundaries
+    matter — "Reactor Officer" should not match "CxO".
+    Duplicates exist in the current data, so COUNT(DISTINCT id).
+  sql: |
+    SELECT COUNT(DISTINCT c.id) AS cxo_count
+    FROM candidates c
+    WHERE c.deleted_at IS NULL
+      AND (
+        c.current_position REGEXP '(^|[[:space:]])C[A-Z]?O([[:space:]]|$|,)'
+        OR c.ai_title       REGEXP '(^|[[:space:]])C[A-Z]?O([[:space:]]|$|,)'
+        OR LOWER(c.current_position) REGEXP 'chief [a-z]+ officer'
+        OR LOWER(c.ai_title)         REGEXP 'chief [a-z]+ officer'
+      );
+  tables: [candidates]
+  tags: [aggregate, distinct_count, title_matching, executive]
+  complexity: medium
+
+
+- id: candidates_from_city_top_n
+  question: "give me candidates from New york only the top 10"
+  # Location is user-supplied → masked to {city}. "top 10" is a limit → {n}.
+  # `strength` is 0 for most rows in current data, so ranking by it would
+  # return arbitrary results; we sort by recency instead. When strength is
+  # populated, add `ORDER BY c.strength DESC` before updated_at.
+  normalized: "candidates from {city} top {n}"
+  thought: |
+    Location for candidates lives on candidates.in_city (primary) plus
+    in_state and in_country_full_name. Free text, so LIKE with spelling
+    tolerance — "New York" and "new york" and "NY" are all common.
+    "Top" without a specified metric usually means most recently updated;
+    candidates.strength (the natural ranking column) is 0 for most rows
+    right now, so ordering by it produces arbitrary results. Use updated_at
+    until strength is populated.
+  sql: |
+    SELECT c.id, c.in_first_name, c.in_last_name,
+           c.in_city, c.in_state, c.current_position, c.current_company
+    FROM candidates c
+    WHERE c.deleted_at IS NULL
+      AND (LOWER(c.in_city) LIKE '%new york%' OR UPPER(c.in_state) = 'NY')
+    ORDER BY c.updated_at DESC
+    LIMIT 10;
+  tables: [candidates]
+  tags: [filter, location, ranking, limit]
+  complexity: easy
+
+
+- id: candidates_added_across_searches_recent
+  question: "list of candidates added across all searches in last 5 days"
+  # "Searches" = projects with is_public=0. "Added to a search" means a
+  # candidate_project row was created — the ADD event lives on the pipeline,
+  # not on the candidate. Filter on candidate_project.created_at, NOT on
+  # candidates.created_at.
+  normalized: "candidates added across all searches in last {n} days"
+  thought: |
+    "Added to a search" is a candidate_project event, not a candidates event.
+    Use candidate_project.created_at for the date filter, not candidates.created_at.
+    "Searches" = projects with is_public = 0.
+    Same person can be added to multiple searches in the same window, so
+    GROUP BY candidate identity and show which searches they were added to.
+  sql: |
+    SELECT c.id, c.in_first_name, c.in_last_name,
+           GROUP_CONCAT(DISTINCT p.name ORDER BY p.name SEPARATOR '; ') AS searches,
+           MAX(cp.created_at) AS most_recent_add
+    FROM candidate_project cp
+    JOIN candidates c ON c.id = cp.candidate_id
+    JOIN projects   p ON p.id = cp.project_id
+    WHERE c.deleted_at IS NULL
+      AND p.deleted_at IS NULL
+      AND p.is_public = 0
+      AND cp.created_at >= DATE_SUB(CURRENT_DATE, INTERVAL 5 DAY)
+    GROUP BY c.id, c.in_first_name, c.in_last_name
+    ORDER BY most_recent_add DESC;
+  tables: [candidate_project, candidates, projects]
+  tags: [filter, recency, aggregate_string, distinct_count, search_vs_posting]
+  complexity: medium
+
+
+- id: skill_years_single
+  question: "candidates with 5+ years of experience in java"
+  # The canonical multi-condition-on-same-row case. This is the one that
+  # produced 0 rows in the earlier debugging. Two conditions (skill name +
+  # years) must apply to the SAME skill_wise_experience row, so both go
+  # inside one EXISTS subquery. `experience` is text, must be cast. Word
+  # boundaries so "java" doesn't match "javascript".
+  normalized: "candidates with {n}+ years of experience in {skill}"
+  thought: |
+    Per-skill years live on skill_wise_experience — one row per candidate
+    per skill. Name and years pair on the SAME row, so both conditions go
+    INSIDE a single EXISTS subquery. Two separate EXISTS would allow
+    matching name from one row and years from another.
+    `experience` is stored as text; CAST to DECIMAL before comparison,
+    or '10' sorts below '5'.
+    Word boundaries around the skill name: '%java%' would match 'javascript'.
+    Duplicates exist so COUNT(DISTINCT) if this becomes a count query.
+  sql: |
+    SELECT c.id, c.in_first_name, c.in_last_name,
+           c.current_position, c.current_company
+    FROM candidates c
+    WHERE c.deleted_at IS NULL
+      AND EXISTS (
+        SELECT 1 FROM skill_wise_experience swe
+        WHERE swe.candidate_id = c.id
+          AND LOWER(CONCAT(' ', swe.name, ' ')) REGEXP '[^a-z0-9+#.]java[^a-z0-9+#.]'
+          AND CAST(swe.experience AS DECIMAL(20,4)) >= 5
+      );
+  tables: [candidates, skill_wise_experience]
+  tags: [same_row_conditions, cast, word_boundary, skill, duration]
+  complexity: medium

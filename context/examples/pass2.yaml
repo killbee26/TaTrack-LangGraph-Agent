@@ -1,0 +1,164 @@
+# =============================================================================
+# Pass 2 — cross-entity, ranking, OR filters, dates
+# =============================================================================
+
+- id: pipeline_stage_candidates
+  question: "who is in the final interview stage"
+  # The Level C value docs from Step 1 gave us the exact string 'Final Interview'
+  # for candidate_statuses.name — that's why value grounding matters. Without
+  # it the model guesses 'Final Interviews' or 'FinalInterview' or 'interview'.
+  # Note we DO NOT parameterise 'final interview' because it's a schema-anchored
+  # literal, same reason we kept 'hired' in example 1.
+  normalized: "who is in the {stage} stage"
+  thought: |
+    Pipeline stage lives on candidate_project.candidate_status_id, resolved
+    to a readable name via candidate_statuses. Stage names are recruiter-set
+    strings; use case-insensitive match to survive capitalisation drift.
+    A candidate can be in "final interview" on multiple searches - group by
+    candidate identity and list the searches they're at that stage on.
+  sql: |
+    SELECT c.id, c.in_first_name, c.in_last_name,
+           c.current_position, c.current_company,
+           GROUP_CONCAT(DISTINCT p.name SEPARATOR '; ') AS searches
+    FROM candidate_project cp
+    JOIN candidates c          ON c.id = cp.candidate_id
+    JOIN projects   p          ON p.id = cp.project_id
+    JOIN candidate_statuses cs ON cs.id = cp.candidate_status_id
+    WHERE c.deleted_at IS NULL
+      AND p.deleted_at IS NULL
+      AND LOWER(cs.name) = 'final interview'
+    GROUP BY c.id, c.in_first_name, c.in_last_name,
+             c.current_position, c.current_company;
+  tables: [candidate_project, candidates, projects, candidate_statuses]
+  tags: [pipeline_stage, aggregate_string, cross_entity]
+  complexity: medium
+
+
+- id: candidates_multiple_skills
+  question: "candidates who know both java and python"
+  # The classic AND-across-rows trap. Two skills = two separate EXISTS.
+  # Doing it as one EXISTS with `name IN (java, python)` finds candidates
+  # who know EITHER, not BOTH. Debugging showed this one produced silent
+  # wrong answers.
+  normalized: "candidates who know both {skill_a} and {skill_b}"
+  thought: |
+    Two skills = two separate EXISTS subqueries. One row of skill_wise_experience
+    holds ONE skill, so `name = 'java' AND name = 'python'` can never match a
+    single row. `name IN ('java','python')` matches EITHER, not BOTH.
+    Word boundaries around each skill name so java/javascript stay distinct.
+  sql: |
+    SELECT c.id, c.in_first_name, c.in_last_name,
+           c.current_position, c.current_company
+    FROM candidates c
+    WHERE c.deleted_at IS NULL
+      AND EXISTS (
+        SELECT 1 FROM skill_wise_experience swe
+        WHERE swe.candidate_id = c.id
+          AND LOWER(CONCAT(' ', swe.name, ' ')) REGEXP '[^a-z0-9+#.]java[^a-z0-9+#.]'
+      )
+      AND EXISTS (
+        SELECT 1 FROM skill_wise_experience swe
+        WHERE swe.candidate_id = c.id
+          AND LOWER(CONCAT(' ', swe.name, ' ')) REGEXP '[^a-z0-9+#.]python[^a-z0-9+#.]'
+      );
+  tables: [candidates, skill_wise_experience]
+  tags: [multi_condition, separate_exists, word_boundary, and_logic]
+  complexity: medium
+
+
+- id: candidates_not_at_company
+  question: "python developers not at Google"
+  # Negation on cross-entity data has a subtle trap: NOT EXISTS is correct;
+  # `!= 'Google'` with an EXISTS lets through candidates who have Google on
+  # one row and something else on another. current_company is a single-value
+  # field so `!=` works there, but if the "not at" ever applies to a child
+  # table (like previous companies in `experiences`), NOT EXISTS is required.
+  normalized: "{skill} developers not at {company}"
+  thought: |
+    "Not at Google" for CURRENT employer is a single-value comparison on
+    candidates.current_company, so a straight `!=` works and NULL-safety
+    matters (candidates with no current_company should not be excluded
+    unless the user asked to).
+    For "never worked at Google" apply the same logic to the experiences
+    child table with NOT EXISTS.
+    Company names are free text - LIKE with lowercase; 'Google' also
+    appears as 'Google Inc', 'Google LLC', so a leading substring is safer
+    than equality.
+  sql: |
+    SELECT c.id, c.in_first_name, c.in_last_name,
+           c.current_position, c.current_company
+    FROM candidates c
+    WHERE c.deleted_at IS NULL
+      AND (c.current_company IS NULL
+           OR LOWER(c.current_company) NOT LIKE 'google%')
+      AND EXISTS (
+        SELECT 1 FROM skill_wise_experience swe
+        WHERE swe.candidate_id = c.id
+          AND LOWER(CONCAT(' ', swe.name, ' ')) REGEXP '[^a-z0-9+#.]python[^a-z0-9+#.]'
+      );
+  tables: [candidates, skill_wise_experience]
+  tags: [negation, null_safety, word_boundary, current_company]
+  complexity: medium
+
+
+- id: candidates_by_client
+  question: "candidates in pipeline for Acme"
+  # Cross-entity: candidate → candidate_project → projects → clients.
+  # This is where the FK-direction bug lived. `clients.id = projects.client_id`
+  # is the correct predicate; the earlier agent produced `clients.id = projects.id`
+  # and silently matched unrelated records. Also: clients.name is FREE TEXT
+  # matched, not equality — "Acme" and "Acme Corp" and "Acme Inc" all exist.
+  normalized: "candidates in pipeline for {client}"
+  thought: |
+    Traversal: candidates -> candidate_project -> projects -> clients.
+    The FK is on projects (projects.client_id -> clients.id); write the
+    join predicate that direction explicitly.
+    Client names are free text so LIKE, not equality - 'Acme' matches
+    'Acme', 'Acme Inc', 'Acme Corp' as intended.
+    A candidate can be in pipeline for multiple projects at the same
+    client; DISTINCT the candidate identity in the outer query.
+  sql: |
+    SELECT DISTINCT c.id, c.in_first_name, c.in_last_name,
+           c.current_position, c.current_company
+    FROM candidates c
+    JOIN candidate_project cp ON cp.candidate_id = c.id
+    JOIN projects p           ON p.id = cp.project_id
+    JOIN clients  cl          ON cl.id = p.client_id
+    WHERE c.deleted_at IS NULL
+      AND p.deleted_at IS NULL
+      AND cl.deleted_at IS NULL
+      AND LOWER(cl.name) LIKE 'acme%';
+  tables: [candidates, candidate_project, projects, clients]
+  tags: [cross_entity, fk_direction, distinct, client]
+  complexity: medium
+
+
+- id: skills_or_across
+  question: "candidates who know java or kotlin"
+  # OR across skills as a single EXISTS with two OR-ed name checks. Cheaper
+  # than two EXISTS UNIONed, and the semantics are correct because you only
+  # need ONE row to match either. Contrast this deliberately with the AND
+  # example — same shape, different construction.
+  normalized: "candidates who know {skill_a} or {skill_b}"
+  thought: |
+    OR across skills = a SINGLE EXISTS with the two name checks OR-ed.
+    This is the opposite of the AND case: one matching row is enough,
+    so both checks live in the same subquery.
+    Two separate EXISTS joined with OR would work but is more work for
+    the planner.
+  sql: |
+    SELECT c.id, c.in_first_name, c.in_last_name,
+           c.current_position, c.current_company
+    FROM candidates c
+    WHERE c.deleted_at IS NULL
+      AND EXISTS (
+        SELECT 1 FROM skill_wise_experience swe
+        WHERE swe.candidate_id = c.id
+          AND (
+            LOWER(CONCAT(' ', swe.name, ' ')) REGEXP '[^a-z0-9+#.]java[^a-z0-9+#.]'
+            OR LOWER(CONCAT(' ', swe.name, ' ')) REGEXP '[^a-z0-9+#.]kotlin[^a-z0-9+#.]'
+          )
+      );
+  tables: [candidates, skill_wise_experience]
+  tags: [or_logic, single_exists, word_boundary]
+  complexity: easy

@@ -1,0 +1,123 @@
+# =============================================================================
+# data_dictionary.vocabulary.yaml
+# =============================================================================
+# Business-vocabulary disambiguation. Merged by the same column-level loader
+# as the other fragments, so this only adds/overrides the fields named here.
+#
+# WHY THIS FILE EXISTS
+# --------------------
+# For the question "give me count of hired candidates across all searches",
+# retrieval returned `candidates` + `tracks` and missed `projects`,
+# `candidate_project`, and `candidate_statuses` entirely.
+#
+# The cause was vocabulary, not scoring. Two tables legitimately claim the
+# word "search":
+#
+#   tracks    - a SAVED SEARCH: a stored query with a name and criteria,
+#               persisted so a recruiter can re-run or share it
+#   projects  - where is_public = 0, an internal CANDIDATE SEARCH: the
+#               actual recruiting effort against a role
+#
+# `tracks` had the stronger textual claim - its description says "Saved
+# recruiter searches" and "candidate searches across the team", and its
+# synonyms included the bare word "search". BM25 ranked `tracks.name` first.
+# Meanwhile `projects` listed "searches" as one synonym among ten and never
+# stated the is_public rule anywhere retrieval could see it. That rule was
+# encoded in the few-shot examples but NOT in the dictionary, so schema
+# linking could not use it.
+#
+# The fix is to put the business rule where retrieval reads it, and to make
+# each table's claim on the word explicit about which sense it means.
+# =============================================================================
+
+version: 2
+
+tables:
+
+  projects:
+    # Lead with the disambiguation. This text lands in the Level A table
+    # document, so it is what a "searches" query actually matches against.
+    use_when: >
+      Use as the driving table for questions about openings themselves -
+      which jobs exist, for which client, where, and in what status. For
+      candidates attached to a job, join through candidate_project.
+      IMPORTANT VOCABULARY: when a user says "search" or "searches" they
+      almost always mean rows in THIS table with is_public = 0 (an internal
+      candidate search), and when they say "posting", "job posting", or
+      "public job" they mean rows with is_public = 1. Questions phrased
+      "across all searches" mean every row where is_public = 0 - they do
+      NOT mean the tracks table, which holds saved query definitions rather
+      than recruiting efforts.
+    synonyms:
+      - searches
+      - search
+      - candidate search
+      - candidate searches
+      - internal search
+      - job posting
+      - postings
+      - public job
+
+  tracks:
+    # LEAD WITH WHAT IT IS. An earlier version of this description opened
+    # with what tracks is NOT ("not what a user means by a search"), which
+    # made the table document actively repel the query "what searches have
+    # I saved" - a question tracks should win outright. It scored so low it
+    # did not appear at all. Negations do not help an embedder; they add the
+    # rejected words to the document while the phrasing signals distance
+    # from them.
+    description: >
+      Saved searches, also called tracks - a named, stored set of search
+      criteria a recruiter can re-run, pin, or share with the team. Holds
+      the saved query itself: its name, description, criteria, and whether
+      it is pinned or active. Answers "what searches have I saved", "my
+      pinned tracks", "who created this saved search".
+    use_when: >
+      Use for questions about saved or pinned searches as OBJECTS - listing
+      them, who made them, when. It has no candidate relationship, so it
+      cannot count or list people; a question asking for candidates
+      "across all searches" wants projects with is_public = 0 instead.
+    synonyms:
+      - tracks
+      - saved search
+      - saved searches
+      - saved query
+      - saved queries
+      - pinned search
+      - pinned searches
+      - my saved searches
+
+  candidate_statuses:
+    # Make the pipeline-stage vocabulary explicit so "hired", "rejected",
+    # "offered" route here rather than to project_statuses or
+    # client_statuses, which have similarly-shaped name columns.
+    use_when: >
+      Resolves candidate_project.candidate_status_id into a readable
+      pipeline stage. This is where the words "hired", "offered",
+      "rejected", "screening", "submitted", "shortlisted", and
+      "interviewing" resolve to literals. A question about what stage a
+      person is at, or how many people reached a stage, needs this table
+      joined through candidate_project - the stage lives on the
+      candidate-to-job link, not on the candidate.
+    synonyms:
+      - candidate status
+      - candidate statuses
+      - pipeline stage
+      - pipeline stages
+      - stage
+      - stages
+      - disposition
+      - hired
+      - rejected
+      - offered
+      - screening
+      - shortlisted
+    columns:
+      name:
+        # Belt and braces: already enumerable in the jobs fragment, restated
+        # here so the intent survives if that file is ever edited.
+        enumerable: true
+        description: >
+          The pipeline stage name as shown to recruiters - for example
+          Hired, Offered, Rejected, Screening, Submitted. Match
+          case-insensitively; these are recruiter-editable strings.

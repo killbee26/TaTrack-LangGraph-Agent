@@ -1,0 +1,136 @@
+# =============================================================================
+# eval/linking_cases.yaml
+# =============================================================================
+# Labelled cases for tuning schema linking. Each case names the tables a
+# CORRECT query would have to touch.
+#
+# This file exists because the linker's parameters were tuned three times by
+# hand against two questions that pull in opposite directions - one wanting
+# few tables, one wanting many - which is how you overfit. Ten labelled
+# cases turn "does 0.4 look right" into a number.
+#
+# FIELDS
+#   question   what a recruiter types
+#   required   tables the query CANNOT be written without. Missing one is a
+#              hard failure - recall on these is the metric that matters.
+#   allowed    tables that are reasonable to include but not necessary.
+#              Present so a sibling table (title_wise_experience alongside
+#              skill_wise_experience) is not counted as noise.
+#   forbidden  tables whose presence indicates a specific known failure.
+#              `tracks` on a "searches" question means the saved-query table
+#              beat the recruiting-effort table.
+#
+# Anything retrieved that is in neither required nor allowed counts as noise.
+# The scorer reports recall (did we get everything needed) and precision
+# (how much did we drag along), because they trade off and the right balance
+# is a judgement call this file makes explicit rather than implicit.
+#
+# ADD TO THIS FILE whenever a real question links wrongly. That is the
+# feedback loop - one labelled case is worth more than an hour of parameter
+# guessing.
+# =============================================================================
+
+- question: "candidates with 5+ years of python"
+  required: [candidates, skill_wise_experience]
+  allowed:  [title_wise_experience, domain_wise_experience, skills]
+  notes: >
+    Per-skill years live on skill_wise_experience. The sibling experience
+    tables are near-duplicates in description so retrieving them is
+    understandable, not wrong.
+
+- question: "give me count of hired candidates across all searches"
+  required: [candidates, candidate_project, projects, candidate_statuses]
+  allowed:  []
+  forbidden: [tracks]
+  notes: >
+    The four-table case. "Searches" means projects.is_public = 0; "hired" is
+    a candidate_statuses.name value reached through candidate_project.
+    `tracks` is the saved-query table and cannot be joined to candidates at
+    all - its presence is the specific bug this case guards.
+
+- question: "give me count of cxo level contacts"
+  required: [candidates]
+  allowed:  []
+  notes: >
+    Single-table. Titles live on candidates.current_position and ai_title.
+    Guards against over-retrieval: nothing else is needed.
+
+- question: "give me candidates from New york only the top 10"
+  required: [candidates]
+  allowed:  [states]
+  notes: >
+    Location is on candidates.in_city / in_state as free text. `states` is
+    tolerable since 'New York' is a states.name value, but not required.
+
+- question: "list of candidates added across all searches in last 5 days"
+  required: [candidates, candidate_project, projects]
+  allowed:  []
+  forbidden: [tracks]
+  notes: >
+    "Added to a search" is a candidate_project event - the date filter goes
+    on candidate_project.created_at, not candidates.created_at.
+
+- question: "candidates who speak French"
+  required: [candidates, candidate_language, languages]
+  allowed:  []
+  notes: >
+    The junction-traversal case. candidate_language is never retrieved
+    semantically - it has no table document - so it must arrive via the
+    join graph.
+
+- question: "who is in the final interview stage"
+  required: [candidates, candidate_project, candidate_statuses]
+  allowed:  [projects]
+  notes: >
+    Stage lives on the candidate-to-job link, not on the candidate.
+
+- question: "candidates in pipeline for Acme"
+  required: [candidates, candidate_project, projects, clients]
+  allowed:  []
+  notes: >
+    Four-hop traversal. The FK is on projects.client_id, and getting the
+    direction wrong produced `clients.id = projects.id` in the old agent.
+
+- question: "candidates who know both java and python"
+  required: [candidates, skill_wise_experience]
+  allowed:  [skills]
+
+- question: "how many candidates are in each search"
+  required: [projects, candidate_project]
+  allowed:  [candidates]
+  forbidden: [tracks]
+  notes: >
+    Driving table is projects here, not candidates - the grouping is per
+    search. Guards against candidates always winning the anchor slot.
+
+- question: "what searches have I saved"
+  required: [tracks]
+  allowed:  [users]
+  forbidden: [projects]
+  notes: >
+    The INVERSE of the hired case, and the reason `tracks` cannot simply be
+    demoted. Here the saved-query table is correct and `projects` is the
+    wrong answer. Any fix that always prefers projects for the word
+    "search" breaks this case.
+
+- question: "my open tasks"
+  required: [tasks]
+  allowed:  [users, candidates, projects]
+
+- question: "how many public job postings are open"
+  required: [projects]
+  allowed:  [project_statuses, clients]
+  forbidden: [tracks]
+  notes: >
+    is_public = 1 here, the opposite of a "search".
+
+- question: "most experienced java developer"
+  required: [candidates, skill_wise_experience]
+  allowed:  [title_wise_experience, domain_wise_experience, skills]
+
+- question: "which clients have the most candidates"
+  required: [clients, projects, candidate_project]
+  allowed:  [candidates]
+  notes: >
+    Deliberately off-pattern - no seed example covers it, so it tests
+    whether linking works without a matching few-shot example.

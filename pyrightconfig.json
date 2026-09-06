@@ -1,0 +1,27 @@
+{
+  "//": "Static checking config. The setting that matters here is",
+  "//2": "reportUndefinedVariable: an annotation referring to a name only",
+  "//3": "imported inside a function body runs fine (thanks to `from",
+  "//4": "__future__ import annotations`) but is invisible to a checker and",
+  "//5": "to anything calling get_type_hints(). That is how",
+  "//6": "Optional[\"SchemaSettings\"] shipped unnoticed.",
+
+  "include": ["nl2sql", "scripts", "tests"],
+  "exclude": ["**/__pycache__", "artifacts", ".venv"],
+
+  "typeCheckingMode": "basic",
+  "pythonVersion": "3.12",
+
+  "reportUndefinedVariable": "error",
+  "reportMissingImports": "warning",
+  "reportSelfClsParameterName": "error",
+  "reportInvalidStringEscapeSequence": "error",
+
+  "//7": "Pydantic generates attributes dynamically, and sqlalchemy/psycopg2",
+  "//8": "are imported lazily, so these would be noise rather than signal.",
+  "reportPrivateImportUsage": "none",
+  "reportMissingTypeStubs": "none",
+  "reportUnknownMemberType": "none",
+  "reportUnknownArgumentType": "none",
+  "reportUnknownVariableType": "none"
+}

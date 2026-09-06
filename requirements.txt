@@ -1,0 +1,40 @@
+# =============================================================================
+# v2 stack: LangGraph + Pydantic + pgvector
+# =============================================================================
+
+pydantic>=2.9
+pydantic-settings>=2.4
+langgraph>=1.0
+
+# Vector store. Postgres holds embeddings only; MySQL stays the query target.
+psycopg2-binary>=2.9
+pgvector>=0.3
+
+# Embeddings. Qwen3-Embedding-0.6B is ~1.2GB, 1024-dim - the same dimension
+# as BGE-m3, so switching between them needs no pgvector migration.
+sentence-transformers>=3.0
+numpy>=1.24
+
+# Unchanged from v1
+SQLAlchemy>=2.0
+PyMySQL>=1.1
+PyYAML>=6.0
+sqlglot>=25.0
+pytest>=8.0
+
+# API
+fastapi>=0.110
+uvicorn[standard]>=0.30
+
+# Checkpointing, on the same Postgres as the vector store
+langgraph-checkpoint-postgres>=2.0
+
+# Tracing and structured logging. Optional at runtime: every helper in
+# nl2sql/observability.py is a no-op when logfire is absent or disabled, so
+# the suite runs offline and a deployment without a token still starts.
+logfire>=3.0
+
+# NOT needed any more:
+#   rank-bm25 - the lexical side is now Postgres full-text search, fused
+#               with the vector side in one SQL statement so the two ranked
+#               lists cannot drift out of sync.

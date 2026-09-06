@@ -1,0 +1,169 @@
+# =============================================================================
+# examples/pass3.yaml
+# =============================================================================
+# Pass 3 - the last of the seed set. Five examples covering shapes not yet in
+# passes 1 and 2:
+#
+#   * Aggregate-by-group  (COUNT ... GROUP BY)
+#   * Superlative         (ORDER BY ... LIMIT 1 over a filtered set)
+#   * Date range          (BETWEEN two dates, not just "last N days")
+#   * Recruiter activity  (a user-centric question - "my open tasks")
+#   * Public jobs         (contrasts with example 1's is_public=0)
+#
+# Design conventions maintained from passes 1 and 2:
+#   - opinionated SELECT lists (never SELECT *)
+#   - LOWER(...) on all text comparisons; user's DB has mixed case
+#   - Shape A row shape everywhere (one row per person / one row per group)
+#   - COUNT(DISTINCT id) whenever duplicates could inflate counts
+#   - Keep schema-anchored literals ('hired', 'final interview'), mask user
+#     literals (skills, cities, thresholds)
+# =============================================================================
+
+- id: candidates_per_search
+  question: "how many candidates are in each search"
+  # Aggregate-by-group. Two things the model gets wrong without an example:
+  # (1) forgets to name the search when it groups by ID, so results are
+  # unreadable; (2) puts the ORDER BY on cp.candidate_id which shuffles by
+  # arbitrary FK order instead of by result magnitude.
+  normalized: "how many candidates are in each search"
+  thought: |
+    "How many X per Y" = GROUP BY Y, COUNT(DISTINCT X). "Search" means
+    projects with is_public = 0. Group by project id AND name so the name
+    is available in SELECT without breaking ONLY_FULL_GROUP_BY. Order by
+    the count descending so the biggest searches surface first.
+    Include projects with zero candidates? Business call - usually YES for
+    a "how many per" question, so LEFT JOIN, not INNER.
+  sql: |
+    SELECT p.id                    AS search_id,
+           p.name                  AS search_name,
+           COUNT(DISTINCT cp.candidate_id) AS candidate_count
+    FROM projects p
+    LEFT JOIN candidate_project cp ON cp.project_id = p.id
+    LEFT JOIN candidates c         ON c.id = cp.candidate_id AND c.deleted_at IS NULL
+    WHERE p.deleted_at IS NULL
+      AND p.is_public = 0
+    GROUP BY p.id, p.name
+    ORDER BY candidate_count DESC, p.name ASC;
+  tables: [projects, candidate_project, candidates]
+  tags: [group_by, aggregate, left_join, search_vs_posting, ordering]
+  complexity: medium
+
+
+- id: most_experienced_in_skill
+  question: "who is the most experienced java developer"
+  # Superlative. NOT a filter ("10+ years java"); a ranking within a filtered
+  # set followed by LIMIT 1. The model tends to over-filter here ("MAX years
+  # >= some threshold") - the example teaches the ORDER BY ... LIMIT 1 shape
+  # explicitly. Ranking by skill_wise_experience.experience for the specific
+  # skill, not candidates.ai_total_experience which is career total.
+  normalized: "who is the most experienced {skill} developer"
+  thought: |
+    "Most experienced in X" is ORDER BY the per-skill years for X, DESC,
+    LIMIT 1. Rank by skill_wise_experience.experience for the skill in
+    question, NOT by candidates.ai_total_experience - that is career total,
+    not per-skill.
+    Duplicates in the current data mean the top row may repeat; return
+    the top 3 so a duplicate at rank 1 does not swallow the answer.
+    Word boundaries around the skill name.
+  sql: |
+    SELECT c.id, c.in_first_name, c.in_last_name,
+           c.current_position, c.current_company,
+           CAST(swe.experience AS DECIMAL(20,4)) AS years_in_skill
+    FROM candidates c
+    JOIN skill_wise_experience swe ON swe.candidate_id = c.id
+    WHERE c.deleted_at IS NULL
+      AND LOWER(CONCAT(' ', swe.name, ' ')) REGEXP '[^a-z0-9+#.]java[^a-z0-9+#.]'
+    ORDER BY CAST(swe.experience AS DECIMAL(20,4)) DESC
+    LIMIT 3;
+  tables: [candidates, skill_wise_experience]
+  tags: [superlative, order_by_desc, cast, limit, word_boundary]
+  complexity: medium
+
+
+- id: candidates_added_between_dates
+  question: "candidates added between january and march 2025"
+  # Date range (BETWEEN), contrasted with example 4's "last 5 days" relative
+  # form. Two things the model gets wrong: (1) uses candidates.created_at
+  # when the user means "added to a search" (that's on candidate_project);
+  # (2) BETWEEN endpoints are inclusive - '2025-03-31' does not cover the
+  # last second of March 31 in a DATETIME column, so use < next-day for
+  # correctness on datetime columns.
+  normalized: "candidates added between {date_start} and {date_end}"
+  thought: |
+    "Added" is ambiguous - clarify from context. If "added to a search",
+    filter candidate_project.created_at; if "added to the database", filter
+    candidates.created_at. This example uses the second meaning.
+    BETWEEN with DATE strings on a DATETIME column can miss the last day.
+    Use `>= start AND < next_day_after_end` for safety.
+    Duplicates: COUNT(DISTINCT) if this becomes a count; here we return
+    the rows so ORDER BY created_at DESC and let the caller decide.
+  sql: |
+    SELECT c.id, c.in_first_name, c.in_last_name,
+           c.current_position, c.current_company, c.created_at
+    FROM candidates c
+    WHERE c.deleted_at IS NULL
+      AND c.created_at >= '2025-01-01'
+      AND c.created_at <  '2025-04-01'
+    ORDER BY c.created_at DESC;
+  tables: [candidates]
+  tags: [date_range, half_open_interval, ordering]
+  complexity: easy
+
+
+- id: my_open_tasks
+  question: "my open tasks"
+  # User-centric query. Two things: (1) "my" resolves to the current user
+  # (not knowable from schema alone - callers must inject user_id); (2) "open"
+  # means status NOT IN ('completed', 'cancelled') - the specific enum values
+  # come from Step 1 value docs on tasks.status.
+  # The placeholder {user_id} is what the caller substitutes at runtime.
+  normalized: "my open tasks"
+  thought: |
+    "My" tasks means assigned_to = the current user's id - the caller must
+    pass user_id in as a bind parameter.
+    "Open" means status is not one of the terminal states. The exact
+    terminal states come from Step 1 value docs on tasks.status; using
+    NOT IN ('completed','cancelled') as a defensive default. If your
+    profile shows different terminal states, update this list.
+    Overdue first, then upcoming - a task list is most useful sorted by
+    urgency.
+  sql: |
+    SELECT t.id, t.title, t.end_date, t.reminder, t.status,
+           t.candidate_id, t.search_id
+    FROM tasks t
+    WHERE t.deleted_at IS NULL
+      AND t.assigned_to = :user_id
+      AND LOWER(t.status) NOT IN ('completed', 'cancelled')
+    ORDER BY (t.end_date < CURRENT_DATE) DESC,   -- overdue first
+             t.end_date ASC;
+  tables: [tasks]
+  tags: [user_scoped, bind_param, exclusion, ordering, business_rule]
+  complexity: easy
+
+
+- id: public_jobs_open
+  question: "how many public job postings are open"
+  # Contrast with example 1: is_public = 1 for postings, = 0 for searches.
+  # "Open" means the project's lifecycle status is Open - resolved via the
+  # project_statuses lookup. project_statuses is marked as inferred in the
+  # dictionary (may not exist in every deployment); fall back to a raw ID
+  # check if the join fails.
+  normalized: "how many public job postings are open"
+  thought: |
+    "Public job posting" = projects with is_public = 1 (contrast with
+    is_public = 0 for internal searches).
+    "Open" is a project lifecycle status. project_statuses.name = 'Open'
+    is the canonical shape. project_statuses is flagged as inferred in the
+    dictionary - if the join fails in your environment, drop the join and
+    filter on project_status_id directly (values in Step 1 profile).
+  sql: |
+    SELECT COUNT(DISTINCT p.id) AS open_public_postings
+    FROM projects p
+    JOIN project_statuses ps ON ps.id = p.project_status_id
+    WHERE p.deleted_at  IS NULL
+      AND ps.deleted_at IS NULL
+      AND p.is_public = 1
+      AND LOWER(ps.name) = 'open';
+  tables: [projects, project_statuses]
+  tags: [aggregate, distinct_count, status, search_vs_posting, inferred_table]
+  complexity: medium

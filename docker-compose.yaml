@@ -1,0 +1,25 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    container_name: nl2sql-postgres
+
+    environment:
+      POSTGRES_USER: nl2sql
+      POSTGRES_PASSWORD: nl2sql_local_only
+      POSTGRES_DB: nl2sql
+
+    ports:
+      - "5432:5432"
+
+    volumes:
+      - nl2sql_pgdata:/var/lib/postgresql/data
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nl2sql -d nl2sql"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  nl2sql_pgdata:

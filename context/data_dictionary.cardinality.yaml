@@ -1,0 +1,171 @@
+# =============================================================================
+# data_dictionary.cardinality.yaml
+# =============================================================================
+# One-off follow-up to the first profiled build.
+#
+# The initial build produced 560 value documents where a healthy corpus should
+# have 50-150. Root cause: many primary columns are actually free text (names,
+# companies, titles, locations, tag descriptions), and small production
+# samples happened to fit under the 60-distinct-values ceiling used for Level
+# C value docs. That meant real people's names and one-off tag descriptions
+# were being emitted as retrievable literals:
+#
+#     Value: 'Priya Sharma'
+#     Is one of the possible values of candidates.in_first_name (First name).
+#     To filter on it: candidates.in_first_name = 'Priya Sharma'
+#
+# Level C is for closed enumerable lists (status stages, activity types), not
+# for whatever a small sample happened to see. Marking the free-text columns
+# high_cardinality suppresses value doc emission for them; they still get
+# their Level B column document and their `Sample values:` line, which is
+# where sample text belongs.
+#
+# The list here is exhaustive for the schema as of this iteration. New free-
+# text columns added to the dictionary later should get the same treatment.
+#
+# NOT included here: the columns that ARE closed lists and should keep their
+# value docs - candidate_statuses.name, project_statuses.name, tasks.status,
+# call_logs.direction, call_logs.status, call_logs.ace_sentiment,
+# calendar_events.conference_type, calendar_events.platform, tags.is_active,
+# clients.type, client_statuses.name, activity_types.name, industries.name,
+# project_types.name, task_types.name, pipeline_types.name,
+# client_probability_statuses.name, states.name, languages.name.
+# =============================================================================
+
+version: 2
+
+# Uses the same table-level column merge as data_dictionary.overrides.yaml.
+# Loader unions column definitions across fragments; only the overridden
+# field (here, `high_cardinality`) changes on the existing spec.
+#
+# NOTE: this file relies on the column-level merge behaviour of the loader.
+# If the loader does not yet do this, the equivalent effect is to add
+# `high_cardinality: true` to each column in the fragment where it is
+# defined - see the second half of this message.
+
+tables:
+
+  candidates:
+    columns:
+      in_first_name:      {high_cardinality: true}
+      in_last_name:       {high_cardinality: true}
+      current_company:    {high_cardinality: true}
+      current_position:   {high_cardinality: true}
+      in_occupation:      {high_cardinality: true}
+      in_headline:        {high_cardinality: true}
+      in_city:            {high_cardinality: true}
+      in_state:           {high_cardinality: true}
+      in_country_full_name: {high_cardinality: true}
+      ai_location:        {high_cardinality: true}
+      ai_title:           {high_cardinality: true}
+      ai_domain_vertical: {high_cardinality: true}
+      in_work_email:      {high_cardinality: true}
+      in_personal_email:  {high_cardinality: true}
+      in_work_phone:      {high_cardinality: true}
+      in_personal_phone:  {high_cardinality: true}
+      linkedin_url:       {high_cardinality: true}
+      in_public_identifier: {high_cardinality: true}
+      custom_compensation_details: {high_cardinality: true}
+      source:             {high_cardinality: true}
+
+  clients:
+    columns:
+      name:               {high_cardinality: true}
+      industry:           {high_cardinality: true}
+      city:               {high_cardinality: true}
+      state:              {high_cardinality: true}
+      country:            {high_cardinality: true}
+      website:            {high_cardinality: true}
+      linkedin_url:       {high_cardinality: true}
+      primary_contact:    {high_cardinality: true}
+      contact_email:      {high_cardinality: true}
+      contact_number:     {high_cardinality: true}
+      total_revenue:      {high_cardinality: true}
+
+  projects:
+    columns:
+      name:               {high_cardinality: true}
+      city:               {high_cardinality: true}
+      state:              {high_cardinality: true}
+
+  experiences:
+    columns:
+      company:            {high_cardinality: true}
+      title:              {high_cardinality: true}
+      location:           {high_cardinality: true}
+
+  qualifications:
+    columns:
+      degree_name:        {high_cardinality: true}
+      school:             {high_cardinality: true}
+      field_of_study:     {high_cardinality: true}
+      grade:              {high_cardinality: true}
+
+  certifications:
+    columns:
+      name:               {high_cardinality: true}
+      authority:          {high_cardinality: true}
+
+  domain_wise_experience:
+    columns:
+      name:               {high_cardinality: true}   # domain names are open
+
+  title_wise_experience:
+    columns:
+      name:               {high_cardinality: true}   # titles are open
+
+  soft_skills:
+    columns:
+      name:               {high_cardinality: true}
+
+  tags:
+    columns:
+      name:               {high_cardinality: true}   # recruiter-defined, unbounded
+
+  tasks:
+    columns:
+      title:              {high_cardinality: true}
+
+  users:
+    columns:
+      name:               {high_cardinality: true}
+      email:              {high_cardinality: true}
+
+  contacts:
+    columns:
+      name:               {high_cardinality: true}
+      email:              {high_cardinality: true}
+      phone:              {high_cardinality: true}
+
+  tracks:
+    columns:
+      name:               {high_cardinality: true}
+
+  call_logs:
+    columns:
+      from_number:        {high_cardinality: true}
+      from_name:          {high_cardinality: true}
+      to_number:          {high_cardinality: true}
+      to_name:            {high_cardinality: true}
+
+  notes:
+    columns:
+      note:              {high_cardinality: true}
+      email_body:        {high_cardinality: true}
+      
+
+  calendar_events:
+    columns:
+      title:              {high_cardinality: true}
+      location:           {high_cardinality: true}
+      attendees:          {high_cardinality: true}
+      organizer_email:    {high_cardinality: true}
+      organizer_name:     {high_cardinality: true}
+
+  pipeline:
+    columns:
+      name:               {high_cardinality: true}
+
+  pipeline_client:
+    columns:
+      opportunity_name:   {high_cardinality: true}

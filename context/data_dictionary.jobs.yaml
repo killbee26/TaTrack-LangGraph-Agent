@@ -1,0 +1,456 @@
+# =============================================================================
+# data_dictionary.jobs.yaml
+# The job side: projects, the candidate_project pipeline, clients, notes,
+# and the two status lookup tables.
+# =============================================================================
+
+version: 2
+
+tables:
+
+  # ===========================================================================
+  projects:
+    entity: job
+    grain: One row per job or internal search.
+    description: >
+      A recruiting opportunity. The table is named `projects` but the business
+      calls these jobs, roles, postings, reqs, or searches. `is_public`
+      separates the two kinds: 0 is an internal candidate search, 1 is a
+      public job posting.
+    use_when: >
+      Use as the driving table for questions about openings themselves - which
+      jobs exist, for which client, where, and in what status. For candidates
+      attached to a job, join through candidate_project.
+    synonyms: [jobs, roles, positions, postings, searches, reqs, requisitions,
+               openings, vacancies, projects]
+    caveats:
+      - >
+        "Job" and "search" are the same table. If the user distinguishes them,
+        filter on is_public.
+      - >
+        project_status_id points at project_statuses, which is INFERRED and may
+        not exist in the live database. Verify before relying on a status join.
+      - >
+        Job location lives on four separate columns (city, state, postal_code,
+        street_address); a general "where" question should check city and state.
+    default_filters:
+      - 'projects.deleted_at IS NULL'
+    columns:
+      id: {role: key, label: Job ID, type: integer}
+      name:
+        role: primary
+        label: Job title
+        type: text
+        description: The name of the job or search, typically the role title.
+        synonyms: [job name, job title, role, position, posting title, search name,
+                   req name, opening]
+      description:
+        role: primary
+        label: Job description
+        type: long_text
+        description: >
+          Full job description: responsibilities, requirements, and
+          qualifications. Best target for semantic matching of a job to a
+          requirement.
+        synonyms: [job description, jd, requirements, responsibilities,
+                   qualifications, spec]
+      client_id:
+        role: key
+        label: Client reference
+        type: integer
+        description: >
+          Joins to clients.id. Note the foreign key lives HERE, on projects -
+          the join is `clients.id = projects.client_id`, not the reverse.
+      city:
+        role: primary
+        label: Job city
+        type: text
+        description: City the job is based in.
+        synonyms: [city, job location, where, based in, located]
+      state:
+        role: primary
+        label: Job state
+        type: text
+        description: State or region the job is based in.
+        synonyms: [state, region, province, job location]
+      postal_code: {role: support, label: Postal code, type: text,
+                    synonyms: [postal code, zip, zipcode, pincode]}
+      street_address: {role: support, label: Street address, type: text,
+                       synonyms: [address, street]}
+      is_public:
+        role: primary
+        label: Job or internal search
+        type: enum
+        description: >
+          Distinguishes the two kinds of opportunity. 0 means an internal
+          candidate search; 1 means a public job posting.
+        value_map:
+          '0': internal candidate search
+          '1': public job posting
+        synonyms: [job type, public, internal, posting or search, is public]
+      is_publish:
+        role: support
+        label: Published publicly
+        type: boolean
+        description: Whether the posting is configured to show on the public site.
+        synonyms: [published, live, visible, public visibility]
+      project_status_id:
+        role: primary
+        label: Job status
+        type: reference
+        references: project_statuses.id
+        description: >
+          Lifecycle status of the job - open, on hold, closed, filled. Join to
+          project_statuses for the readable name.
+        synonyms: [status, job status, open, closed, active, on hold, filled, stage]
+      official_start_date:
+        role: primary
+        label: Job start date
+        type: date
+        description: Official start date for the role.
+        synonyms: [start date, starts, begins, commencement]
+      official_end_date:
+        role: primary
+        label: Job end date
+        type: date
+        description: Official end date, for contract or fixed-term roles.
+        synonyms: [end date, ends, finishes, contract end]
+      project_type_id:
+        role: support
+        label: Job category
+        type: reference
+        description: >
+          Category of the recruiting project. The lookup table for this is NOT
+          present in the schema - treat the raw number as opaque.
+        synonyms: [job category, project type, search type]
+        caveats:
+          - No lookup table available; cannot be resolved to a readable name.
+      created_at:
+        role: primary
+        label: Job created
+        type: datetime
+        description: When the job or search was created.
+        synonyms: [created, opened, posted, added, when opened, new]
+      updated_at: {role: primary, label: Job last updated, type: datetime,
+                   synonyms: [updated, modified, last changed]}
+      deleted_at: {role: system, label: Soft delete timestamp, type: datetime}
+
+  # ===========================================================================
+  candidate_project:
+    entity: pipeline
+    grain: One row per candidate per job.
+    description: >
+      The pipeline table: which candidates are attached to which jobs, and how
+      they are performing in that specific job. Holds the workflow stage, the
+      rank, the strength, and the AI match score - all scoped to one
+      candidate-job pair.
+    use_when: >
+      Use for any question that spans both a person and a job: "top candidates
+      for the Data Scientist role", "who is in final interview", "candidates
+      with a match score above 80". This is the bridge table between
+      candidates and projects.
+    synonyms: [pipeline, submissions, shortlist, candidates for job, rankings,
+               matches, candidate pipeline]
+    caveats:
+      - >
+        `rank` is a MySQL reserved word and must be backticked in every query.
+      - >
+        Scores here are PER JOB. candidate_project.strength is not the same as
+        candidates.strength, which is global. Choosing the wrong one silently
+        answers a different question.
+      - No soft-delete column on this table.
+    columns:
+      candidate_id:
+        role: key
+        label: Candidate reference
+        type: integer
+        description: Joins to candidates.id.
+      project_id:
+        role: key
+        label: Job reference
+        type: integer
+        description: Joins to projects.id.
+      candidate_status_id:
+        role: primary
+        label: Pipeline stage
+        type: reference
+        references: candidate_statuses.id
+        description: >
+          The candidate's workflow stage for this job - screening, submitted,
+          interviewing, offered, rejected. Join to candidate_statuses for the
+          readable name.
+        synonyms: [status, stage, pipeline stage, workflow stage, where they are,
+                   progress, shortlisted, rejected, interviewing]
+      '`rank`':
+        role: primary
+        label: Rank within job
+        type: integer
+        description: >
+          The candidate's ordinal position within this job's shortlist. Lower
+          is better - rank 1 is the top candidate.
+        synonyms: [rank, ranking, position, placed, ordering, top]
+        caveats:
+          - Reserved word; always write it as `rank` with backticks.
+          - Ascending order means best first.
+      strength:
+        role: primary
+        label: Strength for this job
+        type: integer
+        description: >
+          AI-assessed strength of this candidate FOR THIS JOB specifically.
+          Distinct from candidates.strength, which is global.
+        synonyms: [strength, strength score, candidate strength for job]
+      score:
+        role: primary
+        label: Match score
+        type: number
+        description: >
+          Numeric score for how well this candidate matches this job. Higher
+          is a better fit.
+        synonyms: [match score, score, fit, fit score, match, matching score,
+                   how well they match]
+      is_new_candidate:
+        role: support
+        label: Newly added to job
+        type: boolean
+        description: Whether the candidate was recently added to this job.
+        synonyms: [new, newly added, recent addition]
+      allow_export:
+        role: support
+        label: Exportable
+        type: boolean
+        description: Whether this candidate may be exported for this job.
+        synonyms: [exportable, can export, allowed to export]
+      score_failed_reason:
+        role: support
+        label: Scoring failure reason
+        type: text
+        description: Why match scoring failed for this pair, when it did.
+        synonyms: [score error, scoring failed, why no score]
+      created_at:
+        role: primary
+        label: Added to job
+        type: datetime
+        description: When the candidate was attached to this job.
+        synonyms: [added to job, added on, submitted on, when added]
+      updated_at: {role: primary, label: Pipeline last updated, type: datetime,
+                   synonyms: [updated, last activity, last movement]}
+
+  # ===========================================================================
+  candidate_statuses:
+    entity: pipeline
+    grain: One row per workflow stage (lookup table).
+    description: >
+      The list of recruitment workflow stages a candidate can occupy within a
+      job - for example Screening, Submitted, Interview, Offer, Rejected.
+      `sequence` gives the stage ordering, so "later than interview" is
+      expressible.
+    use_when: >
+      Join from candidate_project.candidate_status_id whenever the user names
+      a stage or asks about pipeline progress.
+    synonyms: [statuses, stages, workflow stages, pipeline stages, recruitment stages]
+    default_filters:
+      - 'candidate_statuses.deleted_at IS NULL'
+    columns:
+      id: {role: key, label: Status ID, type: integer}
+      name:
+        role: primary
+        label: Stage name
+        type: text
+        description: Readable name of the workflow stage.
+        synonyms: [status, stage, status name, stage name]
+        enumerable: true
+      sequence:
+        role: primary
+        label: Stage order
+        type: integer
+        description: >
+          Position of this stage in the workflow. Use for "past screening" or
+          "before offer" style comparisons.
+        synonyms: [sequence, order, stage number, how far along]
+      stage_type:
+        role: support
+        label: Stage category
+        type: integer
+        description: Coarse grouping of stages. Raw numeric code.
+        synonyms: [stage type, category]
+      is_active: {role: support, label: Stage is active, type: boolean,
+                  synonyms: [active, in use]}
+      description: {role: support, label: Stage description, type: text}
+      deleted_at: {role: system, label: Soft delete timestamp, type: datetime}
+
+  # ===========================================================================
+  project_statuses:
+    entity: job
+    grain: One row per job lifecycle status (lookup table).
+    description: >
+      Lifecycle statuses for jobs - open, on hold, closed, filled. NOTE this
+      table is INFERRED from the naming convention and may not exist in the
+      live database.
+    use_when: >
+      Join from projects.project_status_id when the user asks about open,
+      closed, or active jobs. Confirm the table exists before relying on it.
+    synonyms: [job statuses, project statuses, job lifecycle]
+    verified: false
+    caveats:
+      - >
+        Inferred, not confirmed present in the DDL. If a query against it
+        fails with "table does not exist", fall back to the raw
+        projects.project_status_id value.
+    default_filters:
+      - 'project_statuses.deleted_at IS NULL'
+    columns:
+      id: {role: key, label: Status ID, type: integer}
+      name:
+        role: primary
+        label: Job status name
+        type: text
+        description: Readable job lifecycle status.
+        synonyms: [status, job status, open, closed, active, on hold]
+        enumerable: true
+      is_active: {role: support, label: Status is active, type: boolean}
+      description: {role: support, label: Status description, type: text}
+      deleted_at: {role: system, label: Soft delete timestamp, type: datetime}
+
+  # ===========================================================================
+  clients:
+    entity: client
+    grain: One row per client company.
+    description: >
+      Companies that jobs are being filled for. Also stores company profile
+      details such as industry, size, location, and revenue.
+    use_when: >
+      Use when the question names a client, customer, or hiring company. Reach
+      candidates through projects and candidate_project.
+    synonyms: [clients, customers, accounts, companies, hiring companies, employers]
+    caveats:
+      - >
+        The foreign key lives on projects.client_id. The join is
+        `clients.id = projects.client_id` - reversing it silently matches
+        unrelated rows that happen to share an id.
+      - >
+        clients.name is a different thing from candidates.current_company.
+        The latter is free text and is NOT linked to this table.
+    default_filters:
+      - 'clients.deleted_at IS NULL'
+    columns:
+      id: {role: key, label: Client ID, type: integer}
+      name:
+        role: primary
+        label: Client name
+        type: text
+        description: Name of the client company.
+        synonyms: [client, client name, customer, company, account, hiring company]
+      industry:
+        role: primary
+        label: Client industry
+        type: text
+        description: The industry the client operates in.
+        synonyms: [industry, sector, vertical, what they do]
+      city: {role: primary, label: Client city, type: text,
+             synonyms: [city, client location, where]}
+      state: {role: primary, label: Client state, type: text,
+              synonyms: [state, region, client location]}
+      country: {role: primary, label: Client country, type: text,
+                synonyms: [country, client location]}
+      total_employees:
+        role: primary
+        label: Employee count
+        type: integer
+        description: Number of employees at the client company.
+        synonyms: [employees, headcount, company size, how big, size]
+      total_revenue:
+        role: support
+        label: Revenue
+        type: text
+        description: Company revenue as free text, not a comparable number.
+        synonyms: [revenue, turnover, sales]
+        caveats:
+          - Stored as text; not reliably numeric.
+      type:
+        role: primary
+        label: Client type
+        type: enum
+        description: Category of the client record.
+        synonyms: [client type, kind of client]
+      is_active: {role: primary, label: Client is active, type: boolean,
+                  synonyms: [active, current, live]}
+      is_school:
+        role: support
+        label: Is an educational institution
+        type: boolean
+        description: Whether this company record is a school or university.
+        synonyms: [school, university, educational]
+      website: {role: support, label: Website, type: url, synonyms: [website, site, url]}
+      linkedin_url: {role: support, label: LinkedIn URL, type: url}
+      primary_contact: {role: support, label: Primary contact, type: text,
+                        synonyms: [contact, main contact, point of contact]}
+      contact_email: {role: support, label: Contact email, type: email}
+      contact_number: {role: support, label: Contact phone, type: phone}
+      last_contacted_at: {role: primary, label: Last contacted, type: datetime,
+                          synonyms: [last contacted, last touch, last spoke]}
+      created_at: {role: primary, label: Client added, type: datetime,
+                   synonyms: [created, added, onboarded]}
+      deleted_at: {role: system, label: Soft delete timestamp, type: datetime}
+
+  # ===========================================================================
+  notes:
+    entity: candidate
+    grain: One row per note or logged activity.
+    description: >
+      Recruiter notes and activity records - call logs, emails, and free-text
+      commentary. Attached to a candidate, and optionally to a job or client.
+    use_when: >
+      Use for questions about recorded interactions or commentary ("who did we
+      speak to last week", "notes mentioning relocation"). Free text, so best
+      served by keyword or semantic search rather than exact filtering.
+    synonyms: [notes, comments, activity, interactions, logs, emails, calls,
+               remarks, commentary]
+    caveats:
+      - >
+        `is_private` notes may be restricted. Consider excluding them unless
+        the user is explicitly entitled to see them.
+      - Note bodies are long; never SELECT email_body into a result set.
+    default_filters:
+      - 'notes.deleted_at IS NULL'
+    columns:
+      id: {role: key, label: Note ID, type: integer}
+      candidate_id: {role: key, label: Candidate reference, type: integer}
+      project_id: {role: key, label: Job reference, type: integer}
+      client_id: {role: key, label: Client reference, type: integer}
+      note:
+        role: primary
+        label: Note text
+        type: long_text
+        description: The body of the recruiter's note.
+        synonyms: [note, comment, remark, what was said, notes about]
+      is_private:
+        role: primary
+        label: Private note
+        type: boolean
+        description: Whether the note is restricted to its author.
+        synonyms: [private, confidential, restricted]
+      is_client_note:
+        role: support
+        label: Client-facing note
+        type: boolean
+        description: Whether the note relates to the client rather than the candidate.
+        synonyms: [client note]
+      email_body:
+        role: support
+        label: Email body
+        type: long_text
+        description: Full email content when the note originated from an email.
+        synonyms: [email, email body, message]
+      ms_mail_received_at:
+        role: support
+        label: Email received at
+        type: datetime
+        synonyms: [received, email date]
+      created_at:
+        role: primary
+        label: Note created
+        type: datetime
+        description: When the note was written.
+        synonyms: [created, when, date, logged, written]
+      deleted_at: {role: system, label: Soft delete timestamp, type: datetime}

@@ -1,0 +1,432 @@
+# =============================================================================
+# data_dictionary.yaml
+# =============================================================================
+# The single source of business truth for the NL2SQL context layer.
+#
+# This file is AUTHORED, not generated. `physical_schema.json` tells you a
+# column is `VARCHAR NULL`; only a human can say that it holds years of
+# experience as a string, that recruiters call it "YOE", and that it must be
+# CAST before comparison. That gap is what makes retrieval work, and it is the
+# gap this file fills.
+#
+# Everything downstream is generated FROM here:
+#   dictionary.py  validates it against the live database (drift = build error)
+#   documents.py   serializes it into Level A / B / C embedding documents
+#   linker.py      retrieves from those documents and emits a pruned mini-DDL
+#
+# ---- Authoring rules ----
+#
+# role:  what the column is FOR. Controls whether it is embedded at all.
+#   primary    business-meaningful; embedded as its own Level B document
+#   support    real but rarely asked for directly; embedded with lower weight
+#   key        PK/FK; never embedded, but used for join graph traversal
+#   system     audit/plumbing; NEVER embedded and NEVER shown to the model
+#
+# synonyms: the words a recruiter would actually say. These carry most of the
+#   lexical retrieval weight, so be generous and use real speech, not jargon.
+#
+# sample_values: leave empty. `profile_db.py` fills these from the live
+#   database and writes artifacts/schema_profile.json. Anything you hardcode
+#   here is treated as a hint and marked as unverified in the document.
+#
+# caveats: things that will silently produce wrong answers. These are injected
+#   into the generation prompt for any table that survives pruning.
+# =============================================================================
+
+version: 2
+database: recruitment
+dialect: mysql
+
+# Columns matching these patterns are forced to role `system` unless the table
+# explicitly overrides them. Saves enumerating ~120 audit columns by hand.
+system_column_patterns:
+  - '^is_.*_modified$'          # ~20 dirty-tracking flags on candidates alone
+  - '^is_.*_preffered$'         # (sic - spelled this way in the schema)
+  - '^(created_by|updated_by)$'
+  - '^import_session_id$'
+  - '^global_id$'
+  - '^external_[a-z_]*id$'
+  - '^(ms_mail_id|google_thread_id|microsoft_conversation_id)$'
+  - '^(is_updated|is_lock|is_icps_generate_in_process|is_description_modified)$'
+  - '^(is_reranking_need_to_generate|reranking_in_process)$'
+  - '^(web_link_one|web_link_two|web_link_three|logo_path)$'
+  - '^(icps_details|icps_datetime|score_json_data)$'
+  - '^(resume_extract_datetime|recruiter_summary_created_at)$'
+  - '^is_recruiter_summary_report$'
+
+# Applied to every table unless overridden. The generator emits these into the
+# mini-DDL as mandatory predicates, so the model cannot forget them.
+global_default_filters:
+  soft_delete_column: deleted_at
+  rule: '{table}.deleted_at IS NULL'
+  applies_when_column_exists: true
+
+# -----------------------------------------------------------------------------
+# ENTITIES - the business nouns. Used to scope retrieval and disambiguate.
+# -----------------------------------------------------------------------------
+entities:
+  candidate:
+    label: Candidate
+    description: >
+      A person in the talent database. The same table stores both recruiting
+      candidates and sales contacts, so "contact" and "candidate" mean the
+      same row.
+    root_table: candidates
+    synonyms: [candidate, contact, applicant, profile, person, people, resume, cv, talent, lead]
+
+  job:
+    label: Job or search
+    description: >
+      A recruiting opportunity. Either an internal candidate search or a
+      public job posting, distinguished by projects.is_public.
+    root_table: projects
+    synonyms: [job, role, position, posting, req, requisition, search, opening, vacancy]
+
+  pipeline:
+    label: Candidate-in-job pipeline
+    description: >
+      The relationship between one candidate and one job: their workflow
+      stage, rank, and match score for that specific job.
+    root_table: candidate_project
+    synonyms: [pipeline, submission, shortlist, candidate for job, ranking, match]
+
+  client:
+    label: Client company
+    description: The company a job is being filled for.
+    root_table: clients
+    synonyms: [client, customer, account, hiring company, employer]
+
+# -----------------------------------------------------------------------------
+# TABLES
+# -----------------------------------------------------------------------------
+tables:
+
+  # ===========================================================================
+  candidates:
+    entity: candidate
+    grain: One row per candidate (or sales contact).
+    description: >
+      The master record for every person in the database. Holds identity,
+      contact details, current employment, location, and AI-derived summary
+      fields. Most candidate questions start here and join outward to the
+      per-skill, per-domain, education, and employment-history tables.
+    use_when: >
+      Use as the driving table for any question about people: finding them,
+      filtering them, counting them, or listing their attributes. Join to
+      skill_wise_experience for skills with years, to experiences for
+      employment history, to candidate_project for job pipelines.
+    synonyms: [candidates, contacts, people, applicants, profiles, talent pool]
+    row_estimate: large
+    caveats:
+      - >
+        `strength` is produced by AI reranking and is 0 for most rows in the
+        current data. Do not use it to justify a claim that someone is the
+        "strongest" candidate unless the value is actually non-zero.
+      - >
+        Duplicate people exist - the same person can appear under several ids
+        with identical data. COUNT(*) overstates distinct humans.
+      - >
+        `ai_total_experience` is stored as text and MUST be cast before any
+        numeric comparison, or '10' sorts below '5'.
+      - >
+        Name is split across in_first_name and in_last_name; searching a full
+        name needs both, or CONCAT.
+    default_filters:
+      - 'candidates.deleted_at IS NULL'
+
+    columns:
+      id:
+        role: key
+        label: Candidate ID
+        type: integer
+        description: Primary key. Use for joins and for counting distinct people.
+
+      in_first_name:
+        role: primary
+        label: First name
+        type: text
+        description: Candidate's given name, sourced from their profile.
+        synonyms: [first name, given name, forename, name]
+
+      in_last_name:
+        role: primary
+        label: Last name
+        type: text
+        description: Candidate's family name.
+        synonyms: [last name, surname, family name, name]
+
+      current_company:
+        role: primary
+        label: Current employer
+        type: text
+        description: >
+          The company the candidate works at now, as free text. Not linked to
+          the clients table, so match with LIKE rather than an equality join.
+        synonyms: [company, employer, current company, works at, where they work, currently at]
+
+      current_position:
+        role: primary
+        label: Current job title
+        type: text
+        description: The candidate's present job title, as free text.
+        synonyms: [title, job title, role, position, designation, current role]
+
+      in_occupation:
+        role: support
+        label: Occupation
+        type: text
+        description: Profile-sourced occupation line, often similar to current_position.
+        synonyms: [occupation, profession]
+
+      in_headline:
+        role: support
+        label: Profile headline
+        type: text
+        description: >
+          Short self-written tagline from the candidate's public profile. Useful
+          for keyword search but noisy and inconsistent.
+        synonyms: [headline, tagline, profile headline]
+
+      in_summary:
+        role: support
+        label: Profile summary
+        type: long_text
+        description: >
+          Candidate's own long-form profile summary. Free prose; good for
+          semantic search, poor for exact filtering.
+        synonyms: [summary, about, bio, profile summary]
+
+      in_city:
+        role: primary
+        label: City
+        type: text
+        description: City the candidate is based in.
+        synonyms: [city, based in, located in, lives in, location]
+
+      in_state:
+        role: primary
+        label: State or region
+        type: text
+        description: State, province, or region of residence.
+        synonyms: [state, province, region, location]
+
+      in_country_full_name:
+        role: primary
+        label: Country
+        type: text
+        description: Country of residence, spelled out in full.
+        synonyms: [country, nation, based in]
+
+      ai_location:
+        role: support
+        label: AI-normalized location
+        type: text
+        description: >
+          Location as extracted by AI from the resume. Can disagree with
+          in_city/in_state; prefer those for filtering unless they are null.
+        synonyms: [location, ai location]
+
+      ai_total_experience:
+        role: primary
+        label: Total years of experience
+        type: numeric_text
+        cast_to: 'DECIMAL(20,4)'
+        unit: years
+        description: >
+          Total professional experience in years, AI-derived from the resume,
+          covering the candidate's whole career across all skills and roles.
+          This is the answer to "how experienced is this person overall" - it
+          is NOT per-skill. For "5 years of Java", use
+          skill_wise_experience.experience instead.
+        synonyms: [total experience, overall experience, years of experience, yoe,
+                   experience, seniority, how experienced, career length]
+        caveats:
+          - Stored as text; always CAST(... AS DECIMAL(20,4)) before comparing.
+
+      ai_title:
+        role: primary
+        label: AI-normalized title
+        type: text
+        description: >
+          Job title normalized by AI from the resume. More consistent than
+          current_position, so better for grouping and for matching role names.
+        synonyms: [title, normalized title, role, job title]
+
+      ai_domain_vertical:
+        role: primary
+        label: Industry or domain
+        type: text
+        description: >
+          The industry vertical the candidate works in, AI-derived (for example
+          fintech, healthcare, defence).
+        synonyms: [domain, industry, vertical, sector, space]
+
+      strength:
+        role: primary
+        label: Candidate strength score
+        type: integer
+        description: >
+          Global AI ranking score for the candidate, independent of any job.
+          Higher is stronger. For strength WITHIN a specific job, use
+          candidate_project.strength instead.
+        synonyms: [strength, score, rating, quality, how good]
+        caveats:
+          - Currently 0 for most rows; verify before using it to rank or sort.
+
+      in_work_email:
+        role: primary
+        label: Work email
+        type: email
+        description: Professional email address.
+        synonyms: [email, work email, business email, contact email]
+
+      in_personal_email:
+        role: support
+        label: Personal email
+        type: email
+        description: Personal email address.
+        synonyms: [personal email, email]
+
+      in_work_phone:
+        role: primary
+        label: Work phone
+        type: phone
+        description: Professional phone number.
+        synonyms: [phone, work phone, contact number, telephone]
+
+      in_personal_phone:
+        role: support
+        label: Personal phone
+        type: phone
+        description: Personal phone number.
+        synonyms: [personal phone, mobile, cell]
+
+      linkedin_url:
+        role: support
+        label: LinkedIn URL
+        type: url
+        description: Link to the candidate's LinkedIn profile.
+        synonyms: [linkedin, profile url, linkedin profile]
+
+      in_public_identifier:
+        role: support
+        label: LinkedIn handle
+        type: text
+        description: Public profile slug, the trailing part of the LinkedIn URL.
+        synonyms: [linkedin handle, public identifier, slug]
+
+      in_gender:
+        role: support
+        label: Gender
+        type: text
+        description: Self-reported gender.
+        synonyms: [gender, sex]
+        sensitive: true
+
+      in_birth_date:
+        role: support
+        label: Date of birth
+        type: date
+        description: Candidate's date of birth. Sparsely populated.
+        synonyms: [birth date, date of birth, dob, age]
+        sensitive: true
+
+      custom_diversity:
+        role: support
+        label: Diversity flag
+        type: boolean
+        description: Recruiter-set diversity indicator.
+        synonyms: [diversity, diverse]
+        sensitive: true
+
+      custom_compensation_details:
+        role: primary
+        label: Compensation notes
+        type: text
+        description: >
+          Free-text notes on salary expectations or current package. Not a
+          number - do not attempt numeric comparison.
+        synonyms: [compensation, salary, pay, ctc, package, rate, expectations]
+
+      recruiter_summary:
+        role: primary
+        label: Recruiter summary
+        type: long_text
+        description: >
+          AI-generated recruiter-facing summary of the candidate. Best target
+          for open-ended "find someone who has done X" style searches.
+        synonyms: [summary, recruiter summary, overview, write-up]
+
+      resume_extract:
+        role: support
+        label: Extracted resume text
+        type: long_text
+        description: >
+          Raw text extracted from the uploaded resume. Very large; use only for
+          keyword search, never SELECT it in a result set.
+        synonyms: [resume, cv, resume text]
+
+      source:
+        role: primary
+        label: Source
+        type: enum
+        description: Where the candidate record came from.
+        synonyms: [source, origin, came from, sourced from]
+
+      creation_type:
+        role: support
+        label: Creation type
+        type: enum
+        description: How the record was created (manual entry, import, and so on).
+        synonyms: [creation type, how added, added by]
+
+      self_created:
+        role: support
+        label: Self-registered
+        type: boolean
+        description: Whether the candidate created their own record.
+        synonyms: [self created, self registered, applied directly]
+
+      last_contacted_at:
+        role: primary
+        label: Last contacted
+        type: datetime
+        description: When anyone last reached out to this candidate.
+        synonyms: [last contacted, last touch, last outreach, when we last spoke]
+
+      refreshed_at:
+        role: support
+        label: Profile last refreshed
+        type: datetime
+        description: When the profile data was last re-pulled from source.
+        synonyms: [refreshed, last refresh, last synced]
+
+      created_at:
+        role: primary
+        label: Added to database
+        type: datetime
+        description: When the candidate record was created.
+        synonyms: [created, added, added on, when added, date added, new]
+
+      updated_at:
+        role: primary
+        label: Last updated
+        type: datetime
+        description: When the candidate record was last modified.
+        synonyms: [updated, last updated, modified, changed]
+
+      deleted_at:
+        role: system
+        label: Soft delete timestamp
+        type: datetime
+        description: >
+          Non-null means the record is deleted. Every query on this table must
+          include `candidates.deleted_at IS NULL`.
+
+      experience_id:
+        role: key
+        label: Featured experience
+        type: integer
+        description: >
+          Points at one row in `experiences`, treated as the candidate's
+          featured or most recent job. Not enforced at DB level.

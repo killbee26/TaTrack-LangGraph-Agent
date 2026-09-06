@@ -1,0 +1,53 @@
+# =============================================================================
+# data_dictionary.overrides.yaml
+# =============================================================================
+# Cleanup pass after the first successful build.
+#
+# This file only carries `system_column_patterns`, which the loader UNIONS
+# across fragments. It silences credentials and raw API payloads by pattern,
+# so any future _token / raw_* column is auto-hidden without needing to be
+# enumerated here or in the code.
+#
+# The business-column additions (tasks.completed_at, users.last_login_at,
+# etc.) go directly into the existing table blocks in
+# data_dictionary.extras.yaml — see the second half of this patch.
+# =============================================================================
+
+version: 2
+
+system_column_patterns:
+  # Credentials & auth tokens - MUST NOT be indexed, retrieved, or projected.
+  # A "which recruiter has admin access" question must never surface a
+  # password hash or an OAuth refresh token as a matching column.
+  - '^password$'
+  - '^password_recovery_token$'
+  - '^remember_token$'
+  - '^avatar_path$'
+  - '^signature$'
+  - '^.*_(?:access|refresh|api)_token$'
+  - '^.*_token_type$'
+  - '^.*_token_generated_at$'
+  - '^.*_expires_in$'
+  - '^.*_ext_expires_in$'
+  - '^.*_scope$'
+
+  # Raw external API payloads. Big JSON blobs of interest only to engineers.
+  - '^raw_response$'
+  - '^raw_payload$'
+  - '^ace_response$'
+  - '^ace_synced_at$'
+  - '^fireflies_response$'
+  - '^response_status$'
+  - '^event_status$'
+
+  # Recurrence internals - a real "recurring meeting" question uses is_recurring,
+  # not these low-level fields.
+  - '^recurrence_type$'
+  - '^recurrence_end_date$'
+  - '^repeat_every$'
+
+  # Internal denormalisations / opaque groupings.
+  - '^source_type$'
+  - '^is_created_by_super_admin$'
+  - '^user_ids$'                 # serialized list on pipeline; the row is per-pipeline
+  - '^stage_type$'               # coarse numeric grouping; sequence is the useful one

@@ -1,0 +1,158 @@
+# =============================================================================
+# data_dictionary.joins.yaml
+# =============================================================================
+# The complete foreign-key map, recorded as machine-readable `references`
+# markers so the join graph can see them.
+#
+# WHY THIS FILE EXISTS
+# --------------------
+# `join_graph()` builds the adjacency list that drives three things: junction
+# traversal in the schema linker, join-hint generation for the SQL prompt,
+# and FK lookup pull-in. All three read `references`.
+#
+# Before this file, `candidate_project` - the table linking candidates to
+# jobs and carrying the pipeline stage - had no relationship block, no
+# junction block, and no references on its key columns. It had ZERO graph
+# edges, so `junction_between("candidates","projects")` returned None and
+# traversal could never fire for the most common join in the schema. Every
+# candidate-to-job question depended on a few-shot example happening to
+# demonstrate the join.
+#
+# DIRECTION MATTERS. `references` is recorded on the CHILD column pointing at
+# the parent's primary key. Writing it the other way round produces the
+# `clients.id = projects.id` predicate that caused silent wrong answers -
+# the FK for clients lives on projects, not the reverse.
+#
+# NOT RECORDED HERE, and why:
+#
+#   audit_logs.*, client_status_audit_logs.*
+#     Both tables are in `ignored_tables` as infrastructure. Recording FKs
+#     for them has no effect while they stay ignored. If you want status-
+#     history questions ("when did this candidate move to Offered", "who
+#     changed it"), the fix is to document audit_logs as a business table
+#     first - then its FKs belong here.
+#
+#   audit_logs.candidate_id = candidate_project.candidate_id
+#   pipeline_client.pipeline_id = pipeline_audit_logs.pipeline_id
+#     These join two child tables on a shared foreign key, rather than
+#     pointing at a primary key. They are valid join PATHS but not foreign
+#     keys, and `references` means specifically "points at that table's PK".
+#     Recording them would make the graph emit predicates like
+#     `audit_logs.candidate_id = candidate_project.id`, which is wrong.
+#     If these paths turn out to matter, they belong in a `relationship`
+#     block with an explicit `via` predicate.
+# =============================================================================
+
+version: 2
+
+tables:
+
+  # --- Candidate <-> Project, the central relationship -------------------
+  # candidate_project is an ASSOCIATIVE ENTITY, not a pure junction: it
+  # carries candidate_status_id, strength, rank, and score, which users ask
+  # about directly ("who is in final interview", "rank within this job").
+  # It is deliberately NOT marked `junction:` because tables with a junction
+  # block are skipped by the document builder and would get no embedding.
+  # `junction_between()` recognises it via these FKs plus its name.
+  candidate_project:
+    columns:
+      candidate_id:
+        references: candidates.id
+      project_id:
+        references: projects.id
+      candidate_status_id:
+        references: candidate_statuses.id
+
+  # --- Project <-> Client ------------------------------------------------
+  projects:
+    columns:
+      client_id:
+        references: clients.id
+
+  # --- Candidate attribute tables ----------------------------------------
+  skill_wise_experience:
+    columns:
+      candidate_id:
+        references: candidates.id
+
+  domain_wise_experience:
+    columns:
+      candidate_id:
+        references: candidates.id
+
+  title_wise_experience:
+    columns:
+      candidate_id:
+        references: candidates.id
+
+  skills:
+    columns:
+      candidate_id:
+        references: candidates.id
+
+  soft_skills:
+    columns:
+      candidate_id:
+        references: candidates.id
+
+  qualifications:
+    columns:
+      candidate_id:
+        references: candidates.id
+
+  certifications:
+    columns:
+      candidate_id:
+        references: candidates.id
+
+  experiences:
+    columns:
+      candidate_id:
+        references: candidates.id
+
+  notes:
+    columns:
+      candidate_id:
+        references: candidates.id
+
+  # --- Many-to-many junctions --------------------------------------------
+  # These two ARE pure junctions - no attributes of their own - so they stay
+  # unembedded and exist only as traversal bridges.
+  candidate_language:
+    columns:
+      candidate_id:
+        references: candidates.id
+      language_id:
+        references: languages.id
+
+  candidate_tag:
+    columns:
+      candidate_id:
+        references: candidates.id
+      tag_id:
+        references: tags.id
+
+  # --- Pipeline cluster ---------------------------------------------------
+  pipeline:
+    columns:
+      lead_user_id:
+        references: users.id
+
+  pipeline_client:
+    columns:
+      pipeline_id:
+        references: pipeline.id
+      candidate_id:
+        references: candidates.id
+      client_id:
+        references: clients.id
+      status_id:
+        references: client_statuses.id
+
+  # --- Contacts -----------------------------------------------------------
+  contacts:
+    columns:
+      client_id:
+        references: clients.id
+      candidate_id:
+        references: candidates.id

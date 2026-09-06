@@ -1,0 +1,831 @@
+# =============================================================================
+# data_dictionary.extras.yaml
+# =============================================================================
+# Two things:
+#
+# 1) `ignored_tables` and `ignored_table_patterns` explicitly acknowledge the
+#    ~60 infrastructure tables the validator was complaining about. A recruiter
+#    will never ask about audit logs, migrations, per-user UI pins, mail queues,
+#    or OAuth token stores, so hiding them from retrieval entirely is correct.
+#    The plan says "hide irrelevant schema from the model entirely" - that
+#    applies at the table level too.
+#
+# 2) Full entries for the 18 business tables worth documenting: users, tasks,
+#    call_logs, calendar_events, tracks, contacts, pipeline, pipeline_client,
+#    plus the small status/type lookups. Only the columns a business question
+#    could plausibly land on - the rest fall through system_column_patterns.
+# =============================================================================
+
+version: 2
+
+# -----------------------------------------------------------------------------
+# TABLES HIDDEN FROM THE MODEL
+# -----------------------------------------------------------------------------
+# Explicit ignores - listed one by one for clarity and reviewability.
+
+ignored_tables:
+  # Pure logging / observability
+  - api_logs
+  - audit_logs
+  - google_api_logs
+  - microsoft_graph_api_logs
+  - ringcentral_api_logs
+  - fireflies_logs
+  - emails_audit_logs
+  - sms_logs
+  - client_status_audit_logs
+  - project_status_audit_logs
+  - pipeline_audit_logs
+  - candidate_syncing_logs
+  - import_session_logs
+  - task_scheduling_logs
+
+  # Job queues and background processing
+  - queued_jobs
+  - one_time_tasks
+  - resume_parse_queue
+  - zip_extraction_queue
+
+  # Import machinery
+  - import_sessions
+  - attachment_zip_batches
+  - resume_zip_batches
+  - bulk_mail_statuses
+  - followup_emails
+
+  # Integrations plumbing
+  - external_integrations
+  - external_integration_sync_logs
+  - external_calendars
+  - calendar_sync_statuses
+
+  # Email templates and their attachments
+  - email_templates
+  - email_template_documents
+  - email_template_tags
+  - email_inline_image_references
+
+  # File/document storage tables
+  - documents
+  - project_documents
+  - client_documents
+  - resume_certifications
+
+  # User configuration / UI state
+  - custom_fields
+  - custom_field_options
+  - dashboard_widget_settings
+  - table_preferences
+  - table_preference_defaults
+  - roles
+  - notifications
+  - user_notifications
+  - notes_attach_users
+  - notes_pins
+  - candidate_project_user_pins
+  - pipeline_user_pins
+  - pipeline_client_user_pins
+  - project_user_pins
+  - track_user_pins
+  - project_user
+
+  # Workflow engine
+  - workflows
+  - workflow_steps
+  - workflow_step_config
+  - workflow_conditions
+  - workflow_tasks
+  - workflow_executions
+  - workflow_execution_steps
+
+  # Auth / migrations
+  - migrations
+  - personal_access_tokens
+  - otps
+  - module_type_status_mappings
+
+# Regex fallbacks for future tables matching the same shapes. Any new
+# `foo_pins`, `foo_audit_logs`, or `foo_api_logs` is auto-hidden.
+ignored_table_patterns:
+  - '^.*_pins$'
+  - '^.*_audit_logs$'
+  - '^.*_api_logs$'
+  - '^.*_sync_logs$'
+
+
+# -----------------------------------------------------------------------------
+# BUSINESS TABLES A RECRUITER MIGHT ACTUALLY ASK ABOUT
+# -----------------------------------------------------------------------------
+tables:
+
+  # ===========================================================================
+  users:
+    entity: candidate
+    grain: One row per internal user of the recruiting platform.
+    description: >
+      Internal users of the recruiting platform - recruiters, hiring managers,
+      admins. Not to be confused with candidates. Referenced from `created_by`,
+      `updated_by`, `assigned_to`, and similar audit fields across the schema.
+    use_when: >
+      Use when the question is about the recruiting team itself - "which
+      recruiter", "assigned to whom", "who added this candidate". For the
+      people BEING recruited, use the candidates table instead.
+    synonyms: [users, recruiters, team, staff, employees, colleagues, admins]
+    caveats:
+      - >
+        A `user` is a recruiter, not a candidate. Nearly every table has
+        `created_by` / `updated_by` referencing users.id; those give you the
+        recruiter who touched the record.
+    default_filters:
+      - 'users.deleted_at IS NULL'
+      - 'users.is_active = 1'
+    columns:
+      id: {role: key, label: User ID, type: integer}
+      name:
+        role: primary
+        label: Recruiter name
+        type: text
+        description: Full name of the recruiter or team member.
+        synonyms: [name, recruiter name, who, assigned to, added by, user name]
+      email:
+        role: primary
+        label: Work email
+        type: email
+        description: Work email of the recruiter.
+        synonyms: [email, recruiter email, work email]
+      role_id:
+        role: primary
+        label: User role
+        type: reference
+        description: The user's role in the system (admin, recruiter, viewer, etc.).
+        synonyms: [role, permission, access level]
+      is_active:
+        role: primary
+        label: Account is active
+        type: boolean
+        description: Whether the account is currently enabled.
+        synonyms: [active, enabled, current, still with us]
+      is_super_admin:
+        role: support
+        label: Super admin
+        type: boolean
+        description: Whether the user has super-admin privileges.
+        synonyms: [super admin, admin]
+      is_first_time_login:
+        role: support
+        label: Has never logged in
+        type: boolean
+        description: True until the user's first login.
+        synonyms: [first time login, never logged in]
+      created_at:
+        role: primary
+        label: User added
+        type: datetime
+        description: When the user account was created.
+        synonyms: [added, joined, onboarded, created]
+      last_login_at:
+        role: primary
+        label: Last login
+        type: datetime
+        description: When the recruiter last signed in.
+        synonyms: [last login, last active, when last logged in, last seen, activity]
+      deleted_at: {role: system, label: Soft delete timestamp, type: datetime}
+
+  # ===========================================================================
+  tasks:
+    entity: candidate
+    grain: One row per task assigned to a user.
+    description: >
+      To-do items assigned to recruiters, optionally attached to a candidate,
+      a job, or a client. Used for follow-ups, reminders, and workflow steps.
+    use_when: >
+      Use for questions about work assigned to the team - "my open tasks",
+      "overdue follow-ups", "tasks on the Acme search". Filter on
+      assigned_to (users.id) and status.
+    synonyms: [tasks, to-dos, todos, action items, follow-ups, reminders]
+    caveats:
+      - >
+        `status` is a small enum; a question about "open tasks" usually means
+        status not in ('completed', 'cancelled'), but confirm the actual values
+        after profiling.
+      - assigned_to and assigned_by both reference users.id.
+    default_filters:
+      - 'tasks.deleted_at IS NULL'
+    columns:
+      id: {role: key, label: Task ID, type: integer}
+      title:
+        role: primary
+        label: Task title
+        type: text
+        description: Short summary of what needs doing.
+        synonyms: [task, title, what, subject]
+      description:
+        role: support
+        label: Task details
+        type: long_text
+        description: Longer description of the task.
+        synonyms: [details, description, notes]
+      assigned_to:
+        role: primary
+        label: Assigned to
+        type: reference
+        references: users.id
+        description: The user who owns this task.
+        synonyms: [assigned to, owner, whose task, responsible, for me]
+      assigned_by:
+        role: support
+        label: Assigned by
+        type: reference
+        references: users.id
+        description: The user who created and assigned the task.
+        synonyms: [assigned by, created by, delegated by]
+      candidate_id:
+        role: key
+        label: Related candidate
+        type: reference
+        references: candidates.id
+        description: The candidate this task concerns, if any.
+      search_id:
+        role: key
+        label: Related job
+        type: reference
+        references: projects.id
+        description: The job or search this task concerns, if any.
+      pipeline_id:
+        role: key
+        label: Related pipeline
+        type: reference
+        description: Business-development pipeline this task belongs to, if any.
+      end_date:
+        role: primary
+        label: Due date
+        type: date
+        description: When the task is due.
+        synonyms: [due date, deadline, due, by when]
+      end_time:
+        role: support
+        label: Due time
+        type: text
+        description: Optional time-of-day for the deadline.
+        synonyms: [due time, time]
+      reminder:
+        role: support
+        label: Reminder time
+        type: datetime
+        description: When a reminder should fire for this task.
+        synonyms: [reminder, alert]
+      status:
+        role: primary
+        label: Task status
+        type: enum
+        description: Current status of the task (pending, in progress, completed, and so on).
+        synonyms: [status, state, open, done, completed, pending, overdue]
+        enumerable: true
+      completed_at:
+        role: primary
+        label: Task completed at
+        type: datetime
+        description: When the task was marked complete. Null while still open.
+        synonyms: [completed, finished, done at, closed, when completed]
+      completed_by:
+        role: primary
+        label: Completed by
+        type: reference
+        references: users.id
+        description: The user who marked the task complete.
+        synonyms: [completed by, closed by, finished by, who completed]
+      is_active:
+        role: support
+        label: Task is active
+        type: boolean
+        synonyms: [active, current]
+      created_at: {role: primary, label: Task created, type: datetime,
+                   synonyms: [created, added, when]}
+      deleted_at: {role: system, label: Soft delete timestamp, type: datetime}
+
+  # ===========================================================================
+  call_logs:
+    entity: candidate
+    grain: One row per phone call.
+    description: >
+      Call records with AI-generated transcripts, summaries, sentiment, and
+      action items. Attached to a candidate and the recruiter who made or
+      received the call.
+    use_when: >
+      Use for questions about calls made or received - "who called Alice
+      yesterday", "calls with negative sentiment", "candidates we spoke to
+      this week". Free-text fields like `ace_transcript` and `ace_summary`
+      are best searched with LIKE or semantic search, not exact filters.
+    synonyms: [calls, phone calls, call logs, conversations, ring central, rc]
+    caveats:
+      - Attached to both a user and a candidate.
+      - ace_* columns are AI-generated and may be missing on older records.
+    columns:
+      id: {role: key, label: Call ID, type: integer}
+      user_id:
+        role: key
+        label: Recruiter on the call
+        type: reference
+        references: users.id
+        description: The recruiter who made or received the call.
+      candidate_id:
+        role: key
+        label: Candidate on the call
+        type: reference
+        references: candidates.id
+      direction:
+        role: primary
+        label: Call direction
+        type: enum
+        description: Whether the call was inbound or outbound.
+        synonyms: [direction, inbound, outbound, incoming, outgoing]
+        enumerable: true
+      from_number:
+        role: support
+        label: Caller number
+        type: phone
+        synonyms: [from, from number, caller]
+      from_name: {role: support, label: Caller name, type: text}
+      to_number:
+        role: support
+        label: Called number
+        type: phone
+        synonyms: [to, to number, called]
+      to_name: {role: support, label: Called party name, type: text}
+      status:
+        role: primary
+        label: Call status
+        type: enum
+        description: How the call ended - answered, missed, voicemail, and so on.
+        synonyms: [status, answered, missed, voicemail]
+        enumerable: true
+      duration:
+        role: primary
+        label: Duration in seconds
+        type: integer
+        description: Length of the call in seconds.
+        synonyms: [duration, length, how long]
+      started_at:
+        role: primary
+        label: Call time
+        type: datetime
+        description: When the call started.
+        synonyms: [when, started, time of call, called at]
+      ace_summary:
+        role: primary
+        label: AI summary
+        type: long_text
+        description: AI-generated summary of what was discussed.
+        synonyms: [summary, what was said, gist, tldr]
+      ace_transcript:
+        role: support
+        label: Call transcript
+        type: long_text
+        description: Full AI-generated transcript of the call.
+        synonyms: [transcript, what was said, said, mentioned]
+      ace_action_items:
+        role: primary
+        label: Action items
+        type: long_text
+        description: Action items extracted by AI from the call.
+        synonyms: [action items, follow-ups, next steps, todos]
+      ace_sentiment:
+        role: primary
+        label: Call sentiment
+        type: text
+        description: AI-assessed sentiment of the call (positive, neutral, negative).
+        synonyms: [sentiment, tone, positive, negative, mood]
+        enumerable: true
+
+  # ===========================================================================
+  call_log_recordings:
+    entity: candidate
+    grain: One row per recording file attached to a call.
+    description: Audio recording files attached to entries in call_logs.
+    use_when: >
+      Use only when the user explicitly asks about the recording file itself
+      (URL, duration). For anything about what was said, use call_logs.
+    synonyms: [call recordings, recordings, audio, voice recordings]
+    columns:
+      id: {role: key, label: Recording ID, type: integer}
+      duration:
+        role: primary
+        label: Recording length in seconds
+        type: integer
+        description: Length of the recording in seconds.
+        synonyms: [duration, length, how long]
+      started_at:
+        role: primary
+        label: Recording start time
+        type: datetime
+        description: When the recording began.
+        synonyms: [when, started, time]
+      recording_type:
+        role: support
+        label: Recording type
+        type: enum
+        description: The kind of recording (full call, voicemail, etc.).
+        synonyms: [type, kind of recording]
+      content_uri:
+        role: support
+        label: Recording URL
+        type: url
+        description: URL to the recording file. Not for filtering.
+        synonyms: [url, link, file, recording link]
+
+  # ===========================================================================
+  calendar_events:
+    entity: candidate
+    grain: One row per calendar event synced from an external calendar.
+    description: >
+      Meetings and calendar events synced from Google, Outlook, or other
+      external calendars. Includes attendees and meeting links.
+    use_when: >
+      Use for questions about meetings and interviews - "meetings scheduled
+      this week", "interviews with Alice", "who has a conflict on Friday".
+    synonyms: [meetings, calendar, events, interviews, invites, schedule]
+    caveats:
+      - >
+        `attendees` is a serialized field (often JSON or CSV); do not try to
+        equality-match individual names, use LIKE instead.
+    columns:
+      id: {role: key, label: Event ID, type: integer}
+      title:
+        role: primary
+        label: Meeting title
+        type: text
+        description: Title of the meeting.
+        synonyms: [title, subject, meeting, meeting title, what]
+      description: {role: support, label: Meeting description, type: long_text,
+                    synonyms: [description, agenda, details]}
+      location: {role: primary, label: Meeting location, type: text,
+                 synonyms: [location, where, room]}
+      start_time:
+        role: primary
+        label: Meeting start time
+        type: datetime
+        description: When the meeting starts.
+        synonyms: [start, when, time, scheduled for]
+      end_time: {role: primary, label: Meeting end time, type: datetime,
+                 synonyms: [end, until, finishes]}
+      is_all_day: {role: support, label: All-day event, type: boolean,
+                   synonyms: [all day, whole day]}
+      timezone: {role: support, label: Timezone, type: text, synonyms: [timezone, tz]}
+      attendees:
+        role: primary
+        label: Attendees
+        type: text
+        description: Attendees on the meeting, serialized as text.
+        synonyms: [attendees, who is attending, participants, invitees]
+      meeting_link: {role: support, label: Meeting link, type: url,
+                     synonyms: [link, meeting link, zoom, teams, join link]}
+      conference_type: {role: support, label: Conference type, type: enum,
+                        synonyms: [type, zoom, teams, google meet]}
+      is_recurring: {role: support, label: Recurring, type: boolean,
+                     synonyms: [recurring, repeats, every week]}
+      organizer_email: {role: support, label: Organiser email, type: email,
+                        synonyms: [organiser, host, organized by]}
+      organizer_name: {role: support, label: Organiser name, type: text}
+      platform: {role: support, label: Source platform, type: enum,
+                 synonyms: [platform, google, outlook, source]}
+      meeting_id: {role: support, label: External meeting ID, type: text}
+
+  # ===========================================================================
+  tracks:
+    entity: candidate
+    grain: One row per saved search or track.
+    description: >
+      Saved recruiter searches ("tracks") - a stored query with a name,
+      description, and criteria. Used to persist and share candidate searches
+      across the team.
+    use_when: >
+      Use for questions about saved searches or tracks - "my saved searches",
+      "tracks pinned to my dashboard", "searches created this month".
+    synonyms: [tracks, saved searches, saved queries, my saved searches]
+    default_filters:
+      - 'tracks.deleted_at IS NULL'
+    columns:
+      id: {role: key, label: Track ID, type: integer}
+      name:
+        role: primary
+        label: Track name
+        type: text
+        description: The user-given name of the saved search.
+        synonyms: [name, track name, search name]
+      description: {role: support, label: Track description, type: text,
+                    synonyms: [description, notes]}
+      query:
+        role: support
+        label: Underlying query
+        type: long_text
+        description: The stored query definition (opaque; do not filter on it).
+      type: {role: support, label: Track type, type: enum,
+             synonyms: [type, kind]}
+      is_active: {role: support, label: Track is active, type: boolean,
+                  synonyms: [active, in use]}
+      is_pin: {role: support, label: Pinned, type: boolean,
+               synonyms: [pinned, favourite, starred]}
+      created_at: {role: primary, label: Track created, type: datetime,
+                   synonyms: [created, when]}
+      deleted_at: {role: system, label: Soft delete timestamp, type: datetime}
+
+  # ===========================================================================
+  contacts:
+    entity: client
+    grain: One row per client-side or candidate-side contact.
+    description: >
+      Contact records - typically people at client companies, sometimes tied
+      to a candidate. Distinct from `candidates` (talent) and `users`
+      (internal recruiters).
+    use_when: >
+      Use for questions about a specific named contact at a client - "who is
+      our contact at Acme", "email for the hiring manager at Google". For
+      job candidates, use `candidates`; for internal recruiters, use `users`.
+    synonyms: [contacts, client contacts, hiring contacts, points of contact,
+               poc, contact person]
+    default_filters:
+      - 'contacts.deleted_at IS NULL'
+    columns:
+      id: {role: key, label: Contact ID, type: integer}
+      name:
+        role: primary
+        label: Contact name
+        type: text
+        description: The contact's full name.
+        synonyms: [name, contact name, who, point of contact]
+      email: {role: primary, label: Contact email, type: email,
+              synonyms: [email, contact email]}
+      phone: {role: primary, label: Contact phone, type: phone,
+              synonyms: [phone, contact phone, number]}
+      type:
+        role: primary
+        label: Contact type
+        type: enum
+        description: Kind of contact (client, referrer, and so on).
+        synonyms: [type, kind, contact type]
+        enumerable: true
+      client_id:
+        role: key
+        label: Client
+        type: reference
+        references: clients.id
+        description: The client company this contact belongs to.
+      candidate_id:
+        role: key
+        label: Related candidate
+        type: reference
+        references: candidates.id
+      created_at: {role: primary, label: Contact added, type: datetime,
+                   synonyms: [added, created]}
+      deleted_at: {role: system, label: Soft delete timestamp, type: datetime}
+
+  # ===========================================================================
+  pipeline:
+    entity: client
+    grain: One row per sales pipeline.
+    description: >
+      Sales/business-development pipelines - collections of opportunities
+      being pursued with clients. Distinct from candidate_project, which is
+      the RECRUITING pipeline (candidates on jobs).
+    use_when: >
+      Use when the question is about sales opportunities or business
+      development. Not for candidate shortlists - those are candidate_project.
+    synonyms: [pipeline, sales pipeline, business development, bd pipeline, deals]
+    caveats:
+      - >
+        Ambiguity warning: "pipeline" also colloquially means the recruiting
+        shortlist (candidate_project). If the question mentions candidates,
+        clarify which one is meant.
+    default_filters:
+      - 'pipeline.deleted_at IS NULL'
+    columns:
+      id: {role: key, label: Pipeline ID, type: integer}
+      name:
+        role: primary
+        label: Pipeline name
+        type: text
+        synonyms: [name, pipeline name]
+      description: {role: support, label: Pipeline description, type: text}
+      pipeline_type_id:
+        role: primary
+        label: Pipeline type
+        type: reference
+        synonyms: [type, kind]
+      status_id:
+        role: primary
+        label: Pipeline status
+        type: reference
+        synonyms: [status, state, stage]
+      lead_user_id:
+        role: primary
+        label: Lead recruiter
+        type: reference
+        references: users.id
+        description: The recruiter leading this pipeline.
+        synonyms: [lead, owner, leader, whose]
+      created_at: {role: primary, label: Pipeline created, type: datetime,
+                   synonyms: [created, opened, when]}
+      deleted_at: {role: system, label: Soft delete timestamp, type: datetime}
+
+  # ===========================================================================
+  pipeline_client:
+    entity: client
+    grain: One row per opportunity (client on a pipeline).
+    description: >
+      Individual opportunities within a sales pipeline - one row per
+      client-plus-pipeline pairing, with an opportunity value and probability.
+    use_when: >
+      Use for questions about deal value, deal probability, or which clients
+      are in which pipeline - "opportunities worth more than 100k", "top
+      probability deals", "clients in the enterprise pipeline".
+    synonyms: [opportunities, deals, pipeline opportunities, deal pipeline]
+    columns:
+      id: {role: key, label: Opportunity ID, type: integer}
+      pipeline_id:
+        role: key
+        label: Pipeline reference
+        type: reference
+        references: pipeline.id
+      client_id:
+        role: key
+        label: Client reference
+        type: reference
+        references: clients.id
+      client_contact_id:
+        role: key
+        label: Contact reference
+        type: reference
+        references: contacts.id
+      candidate_id:
+        role: key
+        label: Candidate reference
+        type: reference
+        references: candidates.id
+      opportunity_name:
+        role: primary
+        label: Opportunity name
+        type: text
+        synonyms: [opportunity, opportunity name, deal name]
+      opportunity_value:
+        role: primary
+        label: Opportunity value
+        type: number
+        description: Monetary value of the opportunity.
+        synonyms: [value, deal value, worth, size, amount]
+      status_id:
+        role: primary
+        label: Opportunity status
+        type: reference
+        synonyms: [status, stage]
+      probability_id:
+        role: primary
+        label: Probability
+        type: reference
+        description: How likely the opportunity is to close.
+        synonyms: [probability, likelihood, confidence, chance]
+      created_at: {role: primary, label: Opportunity created, type: datetime,
+                   synonyms: [created, when, opened]}
+
+  # ===========================================================================
+  # Small lookup tables - referenced by the tables above.
+  # ===========================================================================
+
+  client_statuses:
+    entity: client
+    grain: One row per client lifecycle status.
+    description: Lookup table for client-account statuses (prospect, active, dormant, and so on).
+    use_when: Join from clients.client_status_id when the user asks about client status.
+    synonyms: [client statuses, account statuses]
+    default_filters:
+      - 'client_statuses.deleted_at IS NULL'
+    columns:
+      id: {role: key, label: Status ID, type: integer}
+      name:
+        role: primary
+        label: Client status name
+        type: text
+        synonyms: [status, client status, account status]
+        enumerable: true
+      sequence:
+        role: primary
+        label: Status order
+        type: integer
+        description: >
+          Position of this status in the client lifecycle. Use for comparisons
+          like "clients past the prospecting stage" - filter on sequence >=.
+        synonyms: [sequence, order, stage number]
+      description: {role: support, label: Status description, type: text}
+      is_active: {role: support, label: Status is active, type: boolean}
+      deleted_at: {role: system, label: Soft delete timestamp, type: datetime}
+
+  client_probability_statuses:
+    entity: client
+    grain: One row per probability tier.
+    description: Lookup table of probability tiers used on opportunities.
+    use_when: Join from pipeline_client.probability_id to name the probability tier.
+    synonyms: [probability statuses, probability tiers, likelihood]
+    columns:
+      id: {role: key, label: Probability ID, type: integer}
+      name:
+        role: primary
+        label: Probability name
+        type: text
+        synonyms: [probability, likelihood, tier]
+        enumerable: true
+
+  pipeline_types:
+    entity: client
+    grain: One row per sales pipeline type.
+    description: Lookup table categorising sales pipelines (enterprise, mid-market, etc.).
+    synonyms: [pipeline types]
+    columns:
+      id: {role: key, label: Type ID, type: integer}
+      name:
+        role: primary
+        label: Pipeline type name
+        type: text
+        synonyms: [type, pipeline type]
+        enumerable: true
+
+  project_types:
+    entity: job
+    grain: One row per job/project category.
+    description: >
+      Lookup table of project categories, referenced by projects.project_type_id.
+      This is the table the previous dictionary flagged as missing - it exists.
+    synonyms: [project types, job categories]
+    columns:
+      id: {role: key, label: Type ID, type: integer}
+      name:
+        role: primary
+        label: Project type name
+        type: text
+        synonyms: [project type, job category, search type, category]
+        enumerable: true
+
+  task_types:
+    entity: candidate
+    grain: One row per task category.
+    description: Lookup table categorising tasks.
+    synonyms: [task types, task categories]
+    columns:
+      id: {role: key, label: Type ID, type: integer}
+      name:
+        role: primary
+        label: Task type name
+        type: text
+        synonyms: [task type, task category, kind of task]
+        enumerable: true
+
+  activity_types:
+    entity: candidate
+    grain: One row per activity type.
+    description: >
+      Lookup table categorising activities (call, email, note, meeting, etc.).
+      Referenced from notes.activity_type_id.
+    synonyms: [activity types, activity categories]
+    columns:
+      id: {role: key, label: Activity type ID, type: integer}
+      name:
+        role: primary
+        label: Activity type name
+        type: text
+        synonyms: [activity, activity type, interaction type, kind of activity]
+        enumerable: true
+
+  industries:
+    entity: client
+    grain: One row per industry.
+    description: >
+      Master list of industries. Note that clients.industry is currently a
+      free-text field and NOT linked to this table.
+    use_when: >
+      Use for questions about the industry catalogue itself. To filter clients
+      by industry, use clients.industry with LIKE.
+    synonyms: [industries, sectors, verticals]
+    columns:
+      id: {role: key, label: Industry ID, type: integer}
+      name:
+        role: primary
+        label: Industry name
+        type: text
+        synonyms: [industry, sector, vertical]
+        enumerable: true
+
+  states:
+    entity: candidate
+    grain: One row per state/region.
+    description: >
+      Master list of states or regions. Note that location columns on
+      candidates and projects are free text; joining to this table is rarely
+      the right move - filter directly with LIKE instead.
+    use_when: Use only for the catalogue of states, not to filter people by location.
+    synonyms: [states, regions, provinces]
+    columns:
+      id: {role: key, label: State ID, type: integer}
+      name:
+        role: primary
+        label: State name
+        type: text
+        synonyms: [state, region, province]
+        enumerable: true
