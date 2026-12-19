@@ -122,21 +122,23 @@ def model_chart(theme: dict) -> str:
         latency = statistics.median(r["llm_ms"] / 1000 for r in records if r.get("llm_ms"))
         metrics.append((name, color, 100 * passed / total, 100 * first, latency))
 
-    width, height, left = 640, 280, 190
+    # Each group's heading sits on its own line above its bars, so a long
+    # heading cannot run into them.
+    width, height, left = 640, 330, 24
     span = width - left - 80
     body = [text(24, 32, "Same pipeline, two models (36 cases x 2 rounds)", theme, 16, weight=600)]
     groups = [("Accuracy", 2, "%", 100), ("Right first try", 3, "%", 100),
               ("Median model time (lower is better)", 4, " s", 30)]
-    y = 64
+    y = 58
     for title, index, unit, scale in groups:
-        body.append(text(24, y + 22, title, theme, 13, weight=600))
+        body.append(text(left, y + 12, title, theme, 13, weight=600))
         for row, (name, color, *values) in enumerate(metrics):
             value = values[index - 2]
             w = span * min(value / scale, 1)
-            yy = y + row * 22
-            body.append(f'<rect x="{left}" y="{yy + 6}" width="{w:.1f}" height="16" rx="3" fill="{color}"/>')
-            body.append(text(left + w + 8, yy + 19, f"{value:.0f}{unit}", theme, 12))
-        y += 64
+            yy = y + 18 + row * 22
+            body.append(f'<rect x="{left}" y="{yy}" width="{w:.1f}" height="16" rx="3" fill="{color}"/>')
+            body.append(text(left + w + 8, yy + 13, f"{value:.0f}{unit}", theme, 12))
+        y += 80
     for i, (name, color, *_values) in enumerate(metrics):
         x = 24 + i * 300
         body.append(f'<rect x="{x}" y="{height - 30}" width="12" height="12" rx="2" fill="{color}"/>')
