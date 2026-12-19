@@ -80,12 +80,12 @@ candidate's recruiting stage or a sales deal's stage, and both tables exist.
 ## How it works
 
 ```mermaid
-flowchart LR
+flowchart TB
     U([Chat UI<br/>Vercel AI SDK]) -->|POST /api/chat| API[FastAPI]
     API --> G
 
     subgraph G[LangGraph pipeline]
-        direction LR
+        direction TB
         N[normalize] --> L[link_schema] --> E[retrieve_examples] --> GEN[generate]
         GEN --> V{validate}
         V -->|repairable error| GEN
