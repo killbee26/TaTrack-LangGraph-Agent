@@ -118,6 +118,25 @@ def test_missing_column_is_an_error(dictionary, physical):
     assert not report.ok
 
 
+def test_global_soft_delete_filter_reaches_every_table_with_the_column(physical):
+    """`global_default_filters` used to be loaded and never applied, so
+    `contacts` and `users` were queried with deleted rows included."""
+    dictionary = DataDictionary.load("context/data_dictionary.*.yaml")
+    dictionary.apply_global_default_filters(physical)
+    assert "contacts.deleted_at IS NULL" in dictionary.tables["contacts"].default_filters
+    # No deleted_at column, so no predicate.
+    assert not any("deleted_at" in f for f in
+                   dictionary.tables["skill_wise_experience"].default_filters)
+
+
+def test_global_filters_do_not_duplicate_authored_ones(physical):
+    dictionary = DataDictionary.load("context/data_dictionary.*.yaml")
+    dictionary.apply_global_default_filters(physical)
+    dictionary.apply_global_default_filters(physical)
+    filters = dictionary.tables["candidates"].default_filters
+    assert sum("candidates.deleted_at" in f for f in filters) == 1
+
+
 # --- join graph ------------------------------------------------------------
 
 def test_references_produce_graph_edges(dictionary):

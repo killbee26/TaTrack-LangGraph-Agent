@@ -1,4 +1,31 @@
+# --- secrets -----------------------------------------------------------------
+# Real connection strings and API keys. .env.example documents every setting.
+.env
+.env.*
+!.env.example
+# Logfire stores its project credentials here.
+.logfire/
+
+# --- generated from the live database ----------------------------------------
+# schema_profile.json holds values sampled from real rows; eval reports hold
+# generated SQL per question. Rebuild with the scripts listed in artifacts.md.
+# (reference/physical_schema.json is structure only and IS committed.)
 artifacts/
-.venv
-.pytest_cache
-__pycache__
+
+# --- Python ------------------------------------------------------------------
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.pyright/
+*.egg-info/
+build/
+dist/
+
+# --- editors and OS ----------------------------------------------------------
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db

@@ -94,7 +94,8 @@ def build_deps(settings: Optional[Settings] = None,
     if validate_schema:
         reference = Path(settings.reference_schema)
         if reference.exists():
-            report = dictionary.validate_against(load_reference_schema(reference))
+            physical = load_reference_schema(reference)
+            report = dictionary.validate_against(physical)
             if not report.ok:
                 raise ValueError(
                     f"The dictionary does not match {reference}:\n"
@@ -106,6 +107,9 @@ def build_deps(settings: Optional[Settings] = None,
                 )
             logger.info("Schema validation: %d warnings, %d tables ignored",
                         len(report.warnings), len(report.ignored))
+            added = dictionary.apply_global_default_filters(physical)
+            logger.info("Global default filters added to %d table(s)",
+                        len(added))
         else:
             logger.warning(
                 "No reference schema at %s - the dictionary is UNVALIDATED. "

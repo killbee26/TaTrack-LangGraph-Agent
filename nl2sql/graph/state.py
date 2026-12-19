@@ -258,9 +258,21 @@ class PipelineState(BaseModel):
             question=self.question,
             sql=self.sql,
             row_count=self.row_count,
-            tables=list(self.linked.tables) if self.linked else [],
+            tables=self._answer_tables(),
             ok=self.ok,
         )
+
+    def _answer_tables(self) -> list[str]:
+        """Tables the final SQL used, falling back to what was linked.
+
+        A follow-up pins these, so they should be what the answer was BUILT
+        from - not the wider set retrieval offered, which would spend the
+        next turn's table budget on tables the model ignored.
+        """
+        for attempt in reversed(self.attempts):
+            if attempt.validation and attempt.validation.tables_used:
+                return list(attempt.validation.tables_used)
+        return list(self.linked.tables) if self.linked else []
 
     def summary(self) -> str:
         lines = [f"Q: {self.question}"]

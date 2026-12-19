@@ -151,6 +151,10 @@ def main() -> None:
                   "hallucinated schema into retrieval, which is the exact "
                   "failure this design exists to prevent.")
             sys.exit(1)
+        # Same as build_deps(), so table documents carry the same
+        # "Always apply" predicates the prompt will.
+        added = dictionary.apply_global_default_filters(physical)
+        print(f"Global default filters added to {len(added)} table(s)")
 
     # --- documents -----------------------------------------------------
     profile = None

@@ -255,6 +255,7 @@ tables:
         role: key
         label: Related pipeline
         type: reference
+        references: pipeline.id
         description: Business-development pipeline this task belongs to, if any.
       end_date:
         role: primary
@@ -584,18 +585,21 @@ tables:
     entity: client
     grain: One row per sales pipeline.
     description: >
-      Sales/business-development pipelines - collections of opportunities
-      being pursued with clients. Distinct from candidate_project, which is
-      the RECRUITING pipeline (candidates on jobs).
+      Sales and business-development tracking: collections of deals being
+      pursued with client companies. Not about candidates or jobs - that is
+      candidate_project.
     use_when: >
       Use when the question is about sales opportunities or business
       development. Not for candidate shortlists - those are candidate_project.
-    synonyms: [pipeline, sales pipeline, business development, bd pipeline, deals]
+    # Bare "pipeline" deliberately absent: it means the RECRUITING
+    # pipeline (candidate_project) - see data_dictionary.vocabulary.yaml.
+    synonyms: [sales pipeline, business development, bd pipeline, deals,
+               sales pipelines]
     caveats:
       - >
-        Ambiguity warning: "pipeline" also colloquially means the recruiting
-        shortlist (candidate_project). If the question mentions candidates,
-        clarify which one is meant.
+        Only for sales, deals, opportunities, or business development. A
+        question about candidates, stages, or jobs belongs to
+        candidate_project.
     default_filters:
       - 'pipeline.deleted_at IS NULL'
     columns:
@@ -610,6 +614,7 @@ tables:
         role: primary
         label: Pipeline type
         type: reference
+        references: pipeline_types.id
         synonyms: [type, kind]
       status_id:
         role: primary
@@ -681,6 +686,7 @@ tables:
         role: primary
         label: Probability
         type: reference
+        references: client_probability_statuses.id
         description: How likely the opportunity is to close.
         synonyms: [probability, likelihood, confidence, chance]
       created_at: {role: primary, label: Opportunity created, type: datetime,

@@ -44,7 +44,7 @@ import re
 import urllib.error
 import urllib.request
 from abc import ABC, abstractmethod
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 from .. import observability as obs
 from ..config import LLMSettings
@@ -72,6 +72,16 @@ class LLM(ABC):
     @abstractmethod
     def complete(self, system: str, user: str) -> str:
         ...
+
+    def stream(self, system: str, user: str) -> Iterator[str]:
+        """Yield completion text incrementally.
+
+        Default implementation falls back to a single chunk from
+        `complete()`, so any LLM implementation gets a working (if
+        non-incremental) stream for free. Only `LMStudioClient` overrides
+        this with real token-by-token output.
+        """
+        yield self.complete(system, user)
 
 
 class LMStudioClient(LLM):
@@ -116,6 +126,89 @@ class LMStudioClient(LLM):
     def complete(self, system: str, user: str) -> str:
         with obs.span("llm.complete", **obs.prompt_attr(system, user)) as sp:
             return self._complete(system, user, sp)
+
+    def stream(self, system: str, user: str) -> Iterator[str]:
+        """Yield completion text as it arrives, via SSE from LM Studio.
+
+        Used for summarisation, where the point of streaming is perceived
+        latency on a call the user is actively watching - unlike SQL
+        generation, whose output is unusable until the whole statement
+        exists, a natural-language summary is readable as it forms.
+
+        Deliberately NOT wired into the repair loop or `complete()`: the
+        validator needs the full SQL text before it can check anything, so
+        streaming that path would add complexity for no visible benefit.
+        """
+        with obs.span("llm.stream", **obs.prompt_attr(system, user)) as sp:
+            yield from self._stream(system, user, sp)
+
+    def _stream(self, system: str, user: str, sp: Any = None) -> Iterator[str]:
+        model = self.discover_model()
+        body = json.dumps({
+            "model": model,
+            "messages": [{"role": "system", "content": system},
+                         {"role": "user", "content": user}],
+            "temperature": self.settings.temperature,
+            "max_tokens": self.settings.max_tokens,
+            "stream": True,
+        }).encode("utf-8")
+
+        headers = {"Content-Type": "application/json"}
+        if self.settings.api_key:
+            headers["Authorization"] = (
+                f"Bearer {self.settings.api_key.get_secret_value()}")
+
+        request = urllib.request.Request(
+            f"{self.settings.base_url.rstrip('/')}/chat/completions",
+            data=body, headers=headers, method="POST")
+
+        completion_chars = 0
+        finish_reason = None
+        try:
+            with urllib.request.urlopen(
+                    request, timeout=self.settings.timeout_s) as response:
+                for raw_line in response:
+                    line = raw_line.decode("utf-8", errors="replace").strip()
+                    if not line or not line.startswith("data:"):
+                        continue
+                    payload = line[len("data:"):].strip()
+                    if payload == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(payload)
+                    except json.JSONDecodeError:
+                        # A malformed line should not kill an otherwise
+                        # good stream - skip it and keep reading.
+                        logger.debug("Unparseable stream chunk: %r", payload)
+                        continue
+
+                    choices = chunk.get("choices") or []
+                    if not choices:
+                        continue
+                    delta = choices[0].get("delta", {}).get("content", "")
+                    finish_reason = choices[0].get("finish_reason") or finish_reason
+                    if delta:
+                        completion_chars += len(delta)
+                        yield delta
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")[:500]
+            raise RuntimeError(f"LM Studio returned HTTP {exc.code}: "
+                               f"{detail}") from exc
+        except urllib.error.URLError as exc:
+            raise RuntimeError(f"Could not reach LM Studio at "
+                               f"{self.settings.base_url}: {exc}") from exc
+
+        obs.set_attributes(sp, model=model, completion_chars=completion_chars,
+                           finish_reason=finish_reason)
+        if finish_reason == "length":
+            # Streaming truncation is reported after the fact, not raised -
+            # the caller has already received and likely displayed the
+            # partial text, and raising here would discard it. Whether that
+            # is acceptable is the caller's call, made via the attribute
+            # above and the summariser's own length check.
+            logger.warning("Streamed completion hit finish_reason=length "
+                           "(%d chars). It may be cut off mid-sentence.",
+                           completion_chars)
 
     def _complete(self, system: str, user: str, sp: Any = None) -> str:
         model = self.discover_model()
@@ -230,6 +323,17 @@ class ScriptedLLM(LLM):
         if not self.responses:
             return ""
         return self.responses[min(index, len(self.responses) - 1)]
+
+    def stream(self, system: str, user: str) -> Iterator[str]:
+        """Yield the scripted response word-by-word, so tests can assert on
+        incremental behaviour (partial output, cancellation mid-stream)
+        without a real server."""
+        text = self.complete(system, user)
+        if not text:
+            return
+        words = text.split(" ")
+        for i, word in enumerate(words):
+            yield word if i == len(words) - 1 else word + " "
 
 
 # ---------------------------------------------------------------------------

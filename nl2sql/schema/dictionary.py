@@ -341,6 +341,40 @@ class DataDictionary:
                     "undocumented")
         return report
 
+    def apply_global_default_filters(self, physical: dict) -> list[str]:
+        """Add `global_default_filters` to every table the rule fits.
+
+        The YAML has declared "deleted_at IS NULL on every table that has
+        the column" since the start, but nothing applied it - only tables
+        with a hand-written `default_filters` entry got the predicate. An
+        eval run showed the cost: `users` and `contacts` were counted with
+        deleted rows included.
+
+        Needs the PHYSICAL schema, because `deleted_at` is a system column
+        and the dictionary deliberately does not document it. Returns the
+        predicates added, so a caller can log them.
+        """
+        column = self.global_default_filters.get("soft_delete_column")
+        rule = self.global_default_filters.get("rule")
+        if not column or not rule:
+            return []
+
+        physical_tables = physical.get("tables") or {}
+        added: list[str] = []
+        for table_name, table in self.tables.items():
+            actual = {str(n).strip("`") for n in
+                      ((physical_tables.get(table_name) or {})
+                       .get("columns") or {})}
+            if column not in actual:
+                continue
+            qualified = f"{table_name}.{column}"
+            if any(qualified in existing for existing in table.default_filters):
+                continue
+            predicate = rule.format(table=table_name)
+            table.default_filters.append(predicate)
+            added.append(predicate)
+        return added
+
     # ------------------------------------------------------------------
     # Join graph
     # ------------------------------------------------------------------
@@ -395,6 +429,33 @@ class DataDictionary:
                                                   kind="many_to_many",
                                                   through=name))
         return dict(graph)
+
+    def is_lookup(self, table_name: str) -> bool:
+        """A small reference table whose purpose is to name a code.
+
+        Shared by the linker, which budgets lookups separately from business
+        tables, and the validator, which does not demand soft-delete filters
+        on them.
+        """
+        table = self.tables.get(table_name)
+        if table is None or table.is_junction or len(table.columns) > 8:
+            return False
+        name_column = table.columns.get("name")
+        return bool(name_column and name_column.enumerable)
+
+    def referenced_tables(self, table_name: str) -> list[str]:
+        """Tables this one points at through `references` markers."""
+        table = self.tables.get(table_name)
+        if table is None:
+            return []
+        targets: list[str] = []
+        for column in table.columns.values():
+            if not column.references:
+                continue
+            target = column.references.split(".")[0].strip("`")
+            if target != table_name and target not in targets:
+                targets.append(target)
+        return targets
 
     def junction_between(self, left: str, right: str) -> Optional[str]:
         """Find a table bridging two others.

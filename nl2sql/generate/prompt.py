@@ -57,12 +57,27 @@ across DIFFERENT child rows (knows Java AND knows Python), use a SEPARATE \
 `EXISTS` for each.
 8. Match skill and technology names on word boundaries, not bare LIKE: \
 `LOWER(CONCAT(' ', name, ' ')) REGEXP '[^a-z0-9+#.]java[^a-z0-9+#.]'`. A \
-plain `LIKE '%java%'` also matches 'javascript'.
-9. Use LOWER() on both sides of any text comparison; capitalisation in the \
+plain `LIKE '%java%'` also matches 'javascript'. This rule is ONLY for \
+skill and technology names.
+9. Other names - companies, clients, certifications, degrees, domains, \
+schools, cities - are free text stored in many spellings: 'CCNA' is stored \
+as 'Cisco Certified Network Associate (CCNA)'. Match them with \
+`LOWER(col) LIKE '%term%'`, never `=`, unless the exact value is listed \
+under "Known literal values". When a term has an abbreviation and a \
+spelled-out form (MBA / Master of Business Administration), match both \
+with OR.
+10. Use LOWER() on both sides of any text comparison; capitalisation in the \
 data is inconsistent.
-10. Select specific, useful columns. Never `SELECT *` - it returns large \
+11. Select specific, useful columns. Never `SELECT *` - it returns large \
 blob columns nobody asked for.
 """
+
+#: Precedes "Write the SQL." on every prompt. The "Always apply" block is
+#: in the schema section, far from the tail, and an eval run showed the
+#: model honouring `users.is_active = 1` from it while dropping
+#: `users.deleted_at IS NULL` from the same list.
+_FILTER_REMINDER = ('Apply every predicate listed under "Always apply" for '
+                    "each table your query uses.")
 
 REPAIR_SYSTEM_PROMPT = """\
 You are fixing a MySQL query that failed. You will be given the original \
@@ -106,6 +121,8 @@ _FOLLOW_UP_CUES = (
     "of these", "that one", "those ", "these ", "same but", "same, but",
     "narrow", "filter that", "what about", "how about", "restrict",
     "excluding", "except ", "drop the", "add ",
+    "break that", "break it", "break them", "split that", "group that",
+    "that by ", "those by ", "them by ",
 )
 
 
@@ -170,9 +187,9 @@ def _closing_instruction(question: str, has_history: bool) -> str:
             "previous SQL shown above and modify it - keep its SELECT list, "
             "its joins, and its existing filters, and add or change only "
             "what this question asks for. Do NOT write a fresh query from "
-            "an example.\n\nWrite the SQL."
+            f"an example. {_FILTER_REMINDER}\n\nWrite the SQL."
         )
-    return "Write the SQL."
+    return f"{_FILTER_REMINDER}\n\nWrite the SQL."
 
 
 def build_repair_prompt(question: str, schema_context: str, failed_sql: str,

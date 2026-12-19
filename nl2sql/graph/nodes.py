@@ -28,7 +28,11 @@ from typing import Any
 
 from ..generate.executor import is_repairable
 from ..generate.llm import TruncatedCompletion, extract_sql
-from ..generate.prompt import build_generation_prompt, build_repair_prompt
+from ..generate.prompt import (
+    build_generation_prompt,
+    build_repair_prompt,
+    looks_like_follow_up,
+)
 from ..models import Attempt, FailureKind
 from .deps import Deps
 from .node import node
@@ -49,11 +53,28 @@ def link_schema(state: PipelineState, deps: Deps) -> dict[str, Any]:
     linked = deps.linker.link(
         state.question,
         instruction=deps.settings.embedding.query_instruction or None,
+        pinned=_pinned_tables(state),
     )
     logger.info("Linked %d tables (~%d tokens): %s",
                 len(linked.tables), linked.estimated_tokens(),
                 ", ".join(linked.tables))
     return {"linked": linked}
+
+
+def _pinned_tables(state: PipelineState) -> list[str]:
+    """Tables a follow-up must keep from the previous answer.
+
+    A follow-up rarely names the tables its answer needs. "Break that down
+    by client" after "how many active jobs are there" mentions clients and
+    nothing else, so retrieving on it alone dropped `projects` and
+    `project_statuses` - the model then had no jobs table and answered from
+    the sales pipeline. Prefixing the previous question to the search text
+    was tried first and added noise instead ("active ... client" pulled in
+    `client_statuses`); pinning the tables the previous SQL used is exact.
+    """
+    if state.history and looks_like_follow_up(state.question):
+        return list(state.history[-1].tables)
+    return []
 
 
 @node(PipelineState)

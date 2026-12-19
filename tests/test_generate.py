@@ -165,7 +165,8 @@ def test_cte_columns_are_not_checked(validator):
 
 def test_derived_table_columns_are_not_checked(validator):
     assert validator.validate(
-        "SELECT t.n FROM (SELECT COUNT(*) AS n FROM candidates) t").ok
+        "SELECT t.n FROM (SELECT COUNT(*) AS n FROM candidates "
+        "WHERE deleted_at IS NULL) t").ok
 
 
 def test_unqualified_bad_column_is_caught(validator):
@@ -198,9 +199,42 @@ def test_warns_on_select_star(validator):
     assert any("SELECT *" in w for w in result.warnings)
 
 
-def test_warns_on_missing_soft_delete(validator):
+def test_missing_soft_delete_is_a_repairable_error(validator):
+    """A warning let the model drop it run to run - wrong counts, no error."""
     result = validator.validate("SELECT c.id FROM candidates c")
-    assert any("deleted_at" in w for w in result.warnings)
+    assert not result.ok and not result.fatal
+    assert any("c.deleted_at IS NULL" in e for e in result.errors)
+
+
+def test_soft_delete_is_checked_per_table(validator):
+    """One filter used to satisfy the whole query."""
+    result = validator.validate(
+        "SELECT c.id FROM candidates c JOIN experiences e "
+        "ON e.candidate_id = c.id WHERE c.deleted_at IS NULL")
+    assert not result.ok
+    assert any("e.deleted_at" in e for e in result.errors)
+
+
+def test_soft_delete_inside_subquery_and_left_join_on(validator):
+    sql = ("SELECT c.id FROM candidates c "
+           "LEFT JOIN experiences e ON e.candidate_id = c.id "
+           "AND e.deleted_at IS NULL "
+           "WHERE c.deleted_at IS NULL AND EXISTS ("
+           "SELECT 1 FROM certifications ce WHERE ce.candidate_id = c.id "
+           "AND ce.deleted_at IS NULL)")
+    assert validator.validate(sql).ok
+
+
+def test_lookups_are_exempt_from_soft_delete(validator):
+    sql = ("SELECT cs.name, COUNT(*) FROM candidate_project cp "
+           "JOIN candidate_statuses cs ON cs.id = cp.candidate_status_id "
+           "GROUP BY cs.name")
+    assert validator.validate(sql).ok
+
+
+def test_asking_for_deleted_rows_is_allowed(validator):
+    assert validator.validate(
+        "SELECT c.id FROM candidates c WHERE c.deleted_at IS NOT NULL").ok
 
 
 def test_warns_on_uncast_text_numeric(validator):

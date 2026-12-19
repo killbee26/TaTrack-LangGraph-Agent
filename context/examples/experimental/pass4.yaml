@@ -1,0 +1,309 @@
+# =============================================================================
+# examples/pass4.yaml
+# =============================================================================
+# Pass 4 - coverage. Passes 1-3 only ever touch candidates, candidate_project,
+# projects, skill_wise_experience, clients and tasks, so a question about any
+# other table got examples demonstrating the wrong tables. Each example here
+# exists to show one table or join path the model otherwise has to guess:
+#
+#   * languages / tags      reached ONLY through their junction tables
+#   * certifications        issuer in `authority` OR in the name
+#   * qualifications        abbreviation and spelled-out institution names
+#   * experiences           current employer = open-ended row, via EXISTS
+#   * domain / title years  same-row pairing + CAST, like skill years
+#   * soft_skills           not the technical skill tables
+#   * sales pipeline        pipeline_client -> pipeline -> pipeline_types,
+#                           and deal stage = client_statuses, NOT
+#                           candidate_statuses
+#   * contacts              joined to clients through contacts.client_id
+#   * jobs                  FK direction projects.client_id = clients.id,
+#                           with project_statuses and project_types decoded
+#
+# Held out on purpose: none of these is a question in eval/sql_cases.yaml.
+# Where an eval case uses the same tables, the example asks a different
+# shape (group-by vs. list, OR vs. AND, years vs. presence) so the eval
+# still measures transfer rather than recall.
+# =============================================================================
+
+- id: candidates_speaking_either_language
+  question: "how many candidates speak German or French"
+  normalized: "how many candidates speak German or French"
+  thought: |
+    Spoken languages live in the `languages` lookup and reach candidates
+    only through the candidate_language junction - there is no language
+    column on candidates. "Either" means one EXISTS whose condition is an
+    OR; a candidate who speaks both still counts once, hence
+    COUNT(DISTINCT c.id). Language names are free text, so LOWER + LIKE.
+  sql: |
+    SELECT COUNT(DISTINCT c.id) AS candidate_count
+    FROM candidates c
+    WHERE c.deleted_at IS NULL
+      AND EXISTS (
+        SELECT 1
+        FROM candidate_language cl
+        JOIN languages l ON l.id = cl.language_id
+        WHERE cl.candidate_id = c.id
+          AND l.deleted_at IS NULL
+          AND (LOWER(l.name) LIKE '%german%' OR LOWER(l.name) LIKE '%french%')
+      );
+  tables: [candidates, candidate_language, languages]
+  tags: [junction, many_to_many, or_condition, distinct_count, language]
+  complexity: easy
+
+
+- id: most_used_tags
+  question: "which tags are used the most"
+  normalized: "which tags are used the most"
+  thought: |
+    Tags reach candidates through the candidate_tag junction. "Used the
+    most" = number of distinct tagged candidates per tag, ordered
+    descending. Join candidates to drop soft-deleted people from the count,
+    and keep only live tags. Group by id AND name: two tags can share a name.
+  sql: |
+    SELECT t.id, t.name AS tag, COUNT(DISTINCT c.id) AS candidate_count
+    FROM tags t
+    JOIN candidate_tag ct ON ct.tag_id = t.id
+    JOIN candidates c     ON c.id = ct.candidate_id
+    WHERE t.deleted_at IS NULL
+      AND c.deleted_at IS NULL
+    GROUP BY t.id, t.name
+    ORDER BY candidate_count DESC
+    LIMIT 20;
+  tables: [tags, candidate_tag, candidates]
+  tags: [junction, group_by, ranking, tag]
+  complexity: easy
+
+
+- id: certified_by_issuer
+  question: "list candidates holding a Microsoft certification"
+  normalized: "list candidates holding a {company} certification"
+  thought: |
+    Certifications are one row per candidate per certificate. The issuer
+    is in `authority`, but often missing (most rows have no authority) and
+    then only visible in the certificate name ("Microsoft Certified: Azure
+    Fundamentals"). Match either column. A candidate can hold several, so
+    EXISTS rather than a JOIN that would repeat them.
+  sql: |
+    SELECT c.id, c.in_first_name, c.in_last_name, c.current_position
+    FROM candidates c
+    WHERE c.deleted_at IS NULL
+      AND EXISTS (
+        SELECT 1 FROM certifications ce
+        WHERE ce.candidate_id = c.id
+          AND ce.deleted_at IS NULL
+          AND (LOWER(ce.authority) LIKE '%microsoft%'
+               OR LOWER(ce.name) LIKE '%microsoft%')
+      );
+  tables: [candidates, certifications]
+  tags: [exists, free_text, certification, either_column]
+  complexity: easy
+
+
+- id: studied_at_institution_alias
+  question: "candidates who studied at IIT"
+  normalized: "candidates who studied at {name}"
+  thought: |
+    Education is in `qualifications`, one row per degree. Institution names
+    are free text and appear both abbreviated ("IIT Bombay") and spelled
+    out ("Indian Institute of Technology, Bombay"), so match both forms
+    with OR. A short abbreviation must match as a whole word -
+    LIKE '%iit%' would also hit unrelated words - so use a word-boundary
+    REGEXP for it.
+  sql: |
+    SELECT c.id, c.in_first_name, c.in_last_name, q.school, q.degree_name
+    FROM candidates c
+    JOIN qualifications q ON q.candidate_id = c.id
+    WHERE c.deleted_at IS NULL
+      AND q.deleted_at IS NULL
+      AND (LOWER(CONCAT(' ', q.school, ' ')) REGEXP '[^a-z]iit[^a-z]'
+           OR LOWER(q.school) LIKE '%indian institute of technology%');
+  tables: [candidates, qualifications]
+  tags: [free_text, abbreviation, education, word_boundary]
+  complexity: medium
+
+
+- id: currently_working_at_company
+  question: "candidates currently working at Elegant MicroWeb"
+  normalized: "candidates currently working at {name}"
+  thought: |
+    Work history is in `experiences`, one row per role. "Currently" means a
+    role with no end_date. candidates.current_company exists too, but it
+    is free text from the profile and often stale, so check the open
+    experience row OR the profile field. Use EXISTS: a candidate can have
+    several roles at the same company.
+  sql: |
+    SELECT c.id, c.in_first_name, c.in_last_name, c.current_position
+    FROM candidates c
+    WHERE c.deleted_at IS NULL
+      AND (
+        EXISTS (
+          SELECT 1 FROM experiences e
+          WHERE e.candidate_id = c.id
+            AND e.deleted_at IS NULL
+            AND e.end_date IS NULL
+            AND LOWER(e.company) LIKE '%elegant microweb%'
+        )
+        OR LOWER(c.current_company) LIKE '%elegant microweb%'
+      );
+  tables: [candidates, experiences]
+  tags: [exists, work_history, current_role, free_text]
+  complexity: medium
+
+
+- id: domain_years_threshold
+  question: "candidates with at least 3 years in the finance domain"
+  normalized: "candidates with at least {n}+ years in the finance domain"
+  thought: |
+    Industry experience is in domain_wise_experience, one row per candidate
+    per domain - the same shape as skill_wise_experience. The domain name
+    and the years must hold on the SAME row, so both go in one EXISTS.
+    `experience` is text: CAST before comparing. Domain names vary
+    ("Finance", "Financial Services", "finance & banking"), so LIKE.
+  sql: |
+    SELECT c.id, c.in_first_name, c.in_last_name, c.current_position
+    FROM candidates c
+    WHERE c.deleted_at IS NULL
+      AND EXISTS (
+        SELECT 1 FROM domain_wise_experience dwe
+        WHERE dwe.candidate_id = c.id
+          AND LOWER(dwe.name) LIKE '%financ%'
+          AND CAST(dwe.experience AS DECIMAL(20,4)) >= 3
+      );
+  tables: [candidates, domain_wise_experience]
+  tags: [same_row_conditions, cast, domain, duration]
+  complexity: medium
+
+
+- id: title_years_threshold
+  question: "who has worked more than 5 years as a network engineer"
+  normalized: "who has worked more than {n}+ years as a network engineer"
+  thought: |
+    Years per job title are in title_wise_experience (one row per candidate
+    per title), not in candidates.current_position, which is only the
+    present role. Title and years on the SAME row -> one EXISTS. CAST the
+    text years. Titles vary ("Sr. Network Engineer", "Senior Network
+    Engineer"), so LIKE on the core phrase.
+  sql: |
+    SELECT c.id, c.in_first_name, c.in_last_name, c.current_position
+    FROM candidates c
+    WHERE c.deleted_at IS NULL
+      AND EXISTS (
+        SELECT 1 FROM title_wise_experience twe
+        WHERE twe.candidate_id = c.id
+          AND LOWER(twe.name) LIKE '%network engineer%'
+          AND CAST(twe.experience AS DECIMAL(20,4)) > 5
+      );
+  tables: [candidates, title_wise_experience]
+  tags: [same_row_conditions, cast, title, duration]
+  complexity: medium
+
+
+- id: soft_skill_count
+  question: "how many candidates list leadership as a soft skill"
+  normalized: "how many candidates list leadership as a soft skill"
+  thought: |
+    Interpersonal skills (communication, leadership, teamwork) are in
+    soft_skills, separate from the technical skill tables. Names are free
+    text with mixed case ("Leadership", "leadership skills"), so LIKE.
+    Count people, not rows.
+  sql: |
+    SELECT COUNT(DISTINCT c.id) AS candidate_count
+    FROM candidates c
+    JOIN soft_skills ss ON ss.candidate_id = c.id
+    WHERE c.deleted_at IS NULL
+      AND LOWER(ss.name) LIKE '%leadership%';
+  tables: [candidates, soft_skills]
+  tags: [distinct_count, soft_skill, free_text]
+  complexity: easy
+
+
+- id: deal_value_by_pipeline_type
+  question: "what is the total deal value for each pipeline type"
+  normalized: "what is the total deal value for each pipeline type"
+  thought: |
+    Sales data, not recruiting: deals/opportunities are rows of
+    pipeline_client, each belonging to a sales pipeline (pipeline), whose
+    category is the pipeline_types lookup. opportunity_value is numeric.
+    Exclude deleted pipelines. LEFT JOIN the type so untyped pipelines
+    still show up under NULL rather than vanishing from the total.
+  sql: |
+    SELECT pt.name AS pipeline_type,
+           COUNT(DISTINCT pc.id) AS deals,
+           SUM(pc.opportunity_value) AS total_value
+    FROM pipeline_client pc
+    JOIN pipeline pl ON pl.id = pc.pipeline_id
+    LEFT JOIN pipeline_types pt ON pt.id = pl.pipeline_type_id
+    WHERE pl.deleted_at IS NULL
+    GROUP BY pt.name
+    ORDER BY total_value DESC;
+  tables: [pipeline_client, pipeline, pipeline_types]
+  tags: [sales, group_by, sum, lookup]
+  complexity: medium
+
+
+- id: deals_by_sales_stage
+  question: "how many deals are at each sales stage"
+  normalized: "how many deals are at each sales stage"
+  thought: |
+    A DEAL's stage is pipeline_client.status_id -> client_statuses (Initial
+    Outreach, Contract Sent, Closed (Won) ...). A CANDIDATE's stage is a
+    different thing: candidate_project.candidate_status_id ->
+    candidate_statuses. "Deals", "opportunities" and "sales" mean the
+    first. Order by the status sequence so stages read in funnel order.
+  sql: |
+    SELECT cs.name AS stage, COUNT(DISTINCT pc.id) AS deals
+    FROM pipeline_client pc
+    JOIN pipeline pl        ON pl.id = pc.pipeline_id
+    JOIN client_statuses cs ON cs.id = pc.status_id
+    WHERE pl.deleted_at IS NULL
+      AND cs.deleted_at IS NULL
+    GROUP BY cs.id, cs.name, cs.sequence
+    ORDER BY cs.sequence;
+  tables: [pipeline_client, pipeline, client_statuses]
+  tags: [sales, group_by, stage, lookup, disambiguation]
+  complexity: medium
+
+
+- id: contacts_at_clients_in_city
+  question: "list the client contacts based at clients in New York"
+  normalized: "list the client contacts based at clients in New York"
+  thought: |
+    Client-side people are in `contacts`, linked to their company through
+    contacts.client_id = clients.id. The location belongs to the client
+    (clients.city), not the contact. Both tables are soft-deleted. City is
+    free text, so LIKE.
+  sql: |
+    SELECT ct.id, ct.name, ct.email, cl.name AS client
+    FROM contacts ct
+    JOIN clients cl ON cl.id = ct.client_id
+    WHERE ct.deleted_at IS NULL
+      AND cl.deleted_at IS NULL
+      AND LOWER(cl.city) LIKE '%new york%'
+    ORDER BY cl.name, ct.name;
+  tables: [contacts, clients]
+  tags: [join, location, client, contact]
+  complexity: easy
+
+
+- id: active_jobs_with_client_and_type
+  question: "list active jobs with their client and job type"
+  normalized: "list active jobs with their client and job type"
+  thought: |
+    Jobs are `projects`. The client FK lives on projects:
+    projects.client_id = clients.id (reversing it matches unrelated rows).
+    "Active" is the project_statuses name, and the job category is the
+    project_types lookup - decode both rather than showing ids. LEFT JOIN
+    clients and types: a job with no client or type is still an active job.
+  sql: |
+    SELECT p.id, p.name AS job, cl.name AS client, pt.name AS job_type
+    FROM projects p
+    JOIN project_statuses ps ON ps.id = p.project_status_id
+    LEFT JOIN clients cl     ON cl.id = p.client_id AND cl.deleted_at IS NULL
+    LEFT JOIN project_types pt ON pt.id = p.project_type_id
+    WHERE p.deleted_at IS NULL
+      AND ps.deleted_at IS NULL
+      AND LOWER(ps.name) = 'active'
+    ORDER BY cl.name, p.name;
+  tables: [projects, project_statuses, clients, project_types]
+  tags: [join, fk_direction, status, lookup, left_join]
+  complexity: medium

@@ -119,12 +119,10 @@ tables:
         role: support
         label: Job category
         type: reference
+        references: project_types.id
         description: >
-          Category of the recruiting project. The lookup table for this is NOT
-          present in the schema - treat the raw number as opaque.
+          Category of the recruiting project; join project_types for its name.
         synonyms: [job category, project type, search type]
-        caveats:
-          - No lookup table available; cannot be resolved to a readable name.
       created_at:
         role: primary
         label: Job created
@@ -417,7 +415,7 @@ tables:
       id: {role: key, label: Note ID, type: integer}
       candidate_id: {role: key, label: Candidate reference, type: integer}
       project_id: {role: key, label: Job reference, type: integer}
-      client_id: {role: key, label: Client reference, type: integer}
+      client_id: {role: key, label: Client reference, type: reference, references: clients.id}
       note:
         role: primary
         label: Note text

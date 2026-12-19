@@ -204,7 +204,8 @@ def test_llm_unreachable_is_reported_not_retried(settings, store):
 # --- warnings & state ------------------------------------------------------
 
 def test_advisory_warnings_reach_the_output(settings, store):
-    app, _ = make_app(settings, store, ["```sql\nSELECT * FROM candidates\n```"])
+    app, _ = make_app(settings, store, [
+        "```sql\nSELECT * FROM candidates WHERE deleted_at IS NULL\n```"])
     out = run(app, "everything", thread_id="warn", execute_sql=False)
     assert out.ok and any("SELECT *" in w for w in out.warnings)
 
@@ -226,6 +227,35 @@ def test_history_accumulates_across_turns(settings, store):
         run(app, question, thread_id="convo", execute_sql=False)
     state = app.get_state({"configurable": {"thread_id": "convo"}}).values
     assert len(state["history"]) == 2
+
+
+def test_follow_up_pins_the_previous_answers_tables():
+    """"Break that down by client" names no jobs table; retrieving on it
+    alone dropped `projects` and the answer came from the sales pipeline."""
+    from nl2sql.graph.nodes import _pinned_tables
+    from nl2sql.graph.state import ConversationTurn
+
+    history = [ConversationTurn(question="how many active jobs are there",
+                                tables=["projects", "project_statuses"])]
+    follow_up = PipelineState(question="break that down by client",
+                              history=history)
+    assert _pinned_tables(follow_up) == ["projects", "project_statuses"]
+
+    standalone = PipelineState(question="how many clients are in Mumbai",
+                               history=history)
+    assert _pinned_tables(standalone) == []
+
+
+def test_turn_records_the_tables_the_sql_used():
+    from nl2sql.models import Attempt, LinkedSchema, ValidationResult
+
+    state = PipelineState(
+        question="q",
+        linked=LinkedSchema(question="q",
+                            tables=["projects", "clients", "pipeline"]),
+        attempts=[Attempt(number=1, validation=ValidationResult(
+            ok=True, tables_used=["projects"]))])
+    assert state.as_turn().tables == ["projects"]
 
 
 def test_threads_are_isolated(settings, store):

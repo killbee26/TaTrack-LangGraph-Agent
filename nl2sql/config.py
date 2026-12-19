@@ -229,6 +229,17 @@ class RetrievalSettings(BaseSettings):
 
     max_tables: int = Field(default=5, ge=1, le=20)
     max_columns_per_table: int = Field(default=12, ge=2)
+    #: Lookup tables (statuses, types - a name and a code) are budgeted
+    #: SEPARATELY from `max_tables` and only included when a chosen table
+    #: references them. Sharing one budget let a two-column
+    #: `client_statuses` take the last slot from `clients` on "for each
+    #: client, how many searches", leaving the model nothing to join to.
+    max_lookup_tables: int = Field(default=2, ge=0, le=10)
+    #: Fraction of a lookup's score credited to each table referencing it.
+    #: "Stage" matches `candidate_statuses` strongly, but the stage lives on
+    #: `candidate_project`; without the credit the sales `pipeline` table
+    #: outranked it on "pipeline entries in each stage".
+    lookup_credit_weight: float = Field(default=0.5, ge=0.0, le=2.0)
 
     column_hit_decay: float = Field(default=0.25, ge=0.0, le=1.0)
     score_range_band: float = Field(default=0.55, ge=0.0, le=1.0)
@@ -313,6 +324,14 @@ class ApiSettings(BaseSettings):
     #: for "that" and "those" without spending hundreds of tokens on history
     #: the question does not refer to.
     history_turns_in_prompt: int = Field(default=2, ge=0, le=10)
+
+    #: Origins allowed to call this API from a browser. Empty means CORS is
+    #: not configured at all - fine for same-origin deployments, wrong for
+    #: a separate Next.js frontend, which needs its dev/prod origin listed
+    #: explicitly here or every request is rejected before it reaches this
+    #: process.
+    cors_origins: list[str] = Field(
+        default_factory=lambda: ["http://localhost:3000"])
 
 
 class ObservabilitySettings(BaseSettings):

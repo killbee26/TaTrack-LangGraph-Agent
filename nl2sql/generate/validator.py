@@ -32,8 +32,11 @@ STRUCTURAL   one statement, and a SELECT. Rejects INSERT / UPDATE / DELETE /
 REFERENCE    tables exist; qualified columns exist on the table their alias
              resolves to. Repairable.
 
-ADVISORY     SELECT *, a missing soft-delete filter, an uncast comparison on
-             a text numeric. Reported, not blocking.
+SOFT DELETE  every non-lookup table with `deleted_at` carries
+             `<alias>.deleted_at IS NULL`. Repairable.
+
+ADVISORY     SELECT *, an uncast comparison on a text numeric. Reported, not
+             blocking.
 
 Alias resolution, and a deliberate imprecision
 ----------------------------------------------
@@ -118,6 +121,7 @@ class SqlValidator:
                     f"schema include: {self._suggest_tables(table_name)}")
 
         self._check_columns(tree, alias_map, synthetic, real_tables, result)
+        self._check_soft_delete(tree, synthetic, result)
         self._check_advisory(tree, real_tables, result)
         result.ok = not result.errors
         return result
@@ -234,6 +238,66 @@ class SqlValidator:
                             f"Column `{name}` does not exist on any table in "
                             f"scope ({', '.join(sorted(real_tables))}).")
 
+    def _check_soft_delete(self, tree: exp.Expression, synthetic: set[str],
+                           result: ValidationResult) -> None:
+        """Every business table with `deleted_at` needs `deleted_at IS NULL`.
+
+        This used to be an advisory warning, satisfied by ANY such filter
+        anywhere in the query. The prompt states the rule, the schema block
+        lists it under "Always apply", and the closing line repeats it - and
+        an eval run still showed the model dropping it on `users`,
+        `candidates` and `contacts` from one run to the next. A wrong count
+        with no error is the worst outcome this pipeline has, so it is now a
+        repairable error naming the exact predicate to add.
+
+        Checked per table OCCURRENCE, by alias. Lookups are exempt: a
+        soft-deleted status row still names the stage of the rows that use
+        it. `<alias>.deleted_at IS NOT NULL` counts as deliberate - the
+        question asked about deleted records.
+        """
+        reported: set[str] = set()
+        for table in tree.find_all(exp.Table):
+            name = table.name
+            if not name or name in synthetic:
+                continue
+            spec = self.dictionary.tables.get(name)
+            if (spec is None or "deleted_at" not in spec.columns
+                    or self.dictionary.is_lookup(name)):
+                continue
+            alias = table.alias_or_name
+            if alias in reported or self._filters_deleted(tree, table, alias):
+                continue
+            reported.add(alias)
+            label = name if alias == name else f"{name} AS {alias}"
+            result.errors.append(
+                f"`{label}` is missing `{alias}.deleted_at IS NULL`. Every "
+                "non-lookup table with a deleted_at column needs it, or "
+                "soft-deleted rows are counted. For a LEFT JOIN put it in "
+                "the ON clause; for a table inside a subquery put it inside "
+                "that subquery.")
+
+    @staticmethod
+    def _filters_deleted(tree: exp.Expression, table: exp.Table,
+                         alias: str) -> bool:
+        scope = table.find_ancestor(exp.Select)
+        scope_tables = ([t for t in scope.find_all(exp.Table)
+                         if t.find_ancestor(exp.Select) is scope]
+                        if scope is not None else [])
+        for check in tree.find_all(exp.Is):
+            column = check.this
+            if not (isinstance(column, exp.Column)
+                    and column.name.lower() == "deleted_at"
+                    and isinstance(check.expression, exp.Null)):
+                continue
+            qualifier = column.table
+            if qualifier:
+                if qualifier.lower() == alias.lower():
+                    return True
+            elif (len(scope_tables) == 1
+                  and check.find_ancestor(exp.Select) is scope):
+                return True
+        return False
+
     def _check_advisory(self, tree: exp.Expression, real_tables: set[str],
                         result: ValidationResult) -> None:
         sql_text = tree.sql(dialect=self.dialect)
@@ -242,18 +306,6 @@ class SqlValidator:
             result.warnings.append(
                 "Query uses SELECT * - returns every column including large "
                 "text blobs. Prefer an explicit column list.")
-
-        for table_name in sorted(real_tables):
-            spec = self.dictionary.tables.get(table_name)
-            if spec is None or "deleted_at" not in spec.columns:
-                continue
-            if not re.search(r"(?:\b\w+\.)?\bdeleted_at\b\s+IS\s+NULL",
-                             sql_text, re.I):
-                result.warnings.append(
-                    f"`{table_name}` has a deleted_at column but the query "
-                    "has no `deleted_at IS NULL` filter - soft-deleted rows "
-                    "will be included.")
-                break
 
         for table_name in sorted(real_tables):
             spec = self.dictionary.tables.get(table_name)

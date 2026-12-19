@@ -272,8 +272,12 @@ tables:
     use_when: >
       Use for questions about education, degrees, universities, or fields of
       study.
+    # Degree acronyms are here as well as on degree_name: a column hit only
+    # promotes its table at column_hit_weight, and a bare "MBA" lost to
+    # contacts and clients on table score.
     synonyms: [education, qualifications, degrees, university, college, school,
-               studied, academic background]
+               studied, academic background, degree, mba, phd, masters,
+               bachelors, btech, mtech, graduate, postgraduate]
     relationship:
       to: candidates
       kind: has_many
@@ -375,6 +379,15 @@ tables:
       kind: many_to_many
       through: candidate_language
       via: candidate_language.candidate_id = candidates.id AND candidate_language.language_id = languages.id
+    caveats:
+      - >
+        The resume parser also filed some technologies here (Python, Java,
+        .NET, Ansible, Docker, Kubernetes). For any technical skill use
+        skill_wise_experience, never languages.
+      - >
+        Some language names are stored in German: Englisch (English),
+        Deutsch (German), Französisch (French), Portugiesisch (Portuguese).
+        Match both spellings with OR.
     default_filters:
       - 'languages.deleted_at IS NULL'
     columns:

@@ -87,6 +87,21 @@ def test_a_broken_tracer_does_not_break_the_traced_code():
         assert current is None
 
 
+def test_the_traced_codes_own_errors_pass_through():
+    """With tracing on, an HTTP 401 from the model surfaced as "generator
+    didn't stop after throw()" - the span swallowed it and yielded again."""
+    import contextlib
+
+    class Working:
+        def span(self, *args, **kwargs):
+            return contextlib.nullcontext("span")
+
+    obs._logfire = Working()
+    with pytest.raises(RuntimeError, match="HTTP 401"):
+        with obs.span("llm.complete"):
+            raise RuntimeError("HTTP 401: unauthorized")
+
+
 # --- privacy ---------------------------------------------------------------
 
 def test_question_text_is_not_exported_by_default():

@@ -121,3 +121,37 @@ tables:
           The pipeline stage name as shown to recruiters - for example
           Hired, Offered, Rejected, Screening, Submitted. Match
           case-insensitively; these are recruiter-editable strings.
+  candidate_project:
+    # "Pipeline" is claimed by two tables, the same way "search" was. In a
+    # recruiting product the bare word means candidates on jobs, so it
+    # belongs here; the sales tables keep only the qualified forms ("sales
+    # pipeline", "bd pipeline", "deals"). An eval case asking "how many
+    # pipeline entries are there in each stage" linked `pipeline` and
+    # `pipeline_client` and answered with sales opportunities.
+    synonyms:
+      - pipeline entries
+      - recruiting pipeline
+      - hiring pipeline
+      - candidates in pipeline
+      - pipeline stage
+    # Measured, not assumed: 185 of 2,513 pipeline rows (7%) point at a
+    # soft-deleted job. candidate_project has no deleted_at of its own, so
+    # a count over it alone includes them.
+    caveats:
+      - >
+        About 7% of rows belong to soft-deleted jobs. When counting or
+        listing pipeline entries, join projects and apply
+        projects.deleted_at IS NULL.
+    default_filters:
+      - 'projects.deleted_at IS NULL (join projects)'
+
+  qualifications:
+    columns:
+      degree_name:
+        caveats:
+          - >
+            Degrees are stored both abbreviated and spelled out - 'MBA',
+            'Master of Business Administration', 'Masters of Business
+            Administration', 'Bachelor of Technology - BTech'. Match both
+            forms with OR, e.g. LIKE '%mba%' OR LIKE
+            '%master%business administration%'.

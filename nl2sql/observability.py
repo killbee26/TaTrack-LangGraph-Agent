@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import sys
 from typing import Any, Iterator, Optional
 
 logger = logging.getLogger(__name__)
@@ -242,14 +243,34 @@ def span(_span_name: str, /, **attributes: Any) -> Iterator[Any]:
         if value is None:
             continue
         clean[f"attr_{key}" if key in reserved else key] = _safe(value)
+    # A failure inside the tracer must not surface as a failure of the
+    # thing being traced - but the traced code's OWN exceptions must pass
+    # through untouched. Catching around the `yield` swallowed them and
+    # yielded a second time, so every LLM error (a 401, a timeout) surfaced
+    # as "generator didn't stop after throw()".
     try:
-        with _logfire.span(_span_name, **clean) as current:
-            yield current
+        manager = _logfire.span(_span_name, **clean)
+        current = manager.__enter__()
     except Exception:
-        # A failure inside the tracer must not surface as a failure of the
-        # thing being traced.
-        logger.debug("Span %s failed", _span_name, exc_info=True)
+        logger.debug("Span %s failed to open", _span_name, exc_info=True)
         yield None
+        return
+    try:
+        yield current
+    except BaseException:
+        if not _exit_quietly(manager, *sys.exc_info()):
+            raise
+    else:
+        _exit_quietly(manager, None, None, None)
+
+
+def _exit_quietly(manager: Any, *exc_info: Any) -> bool:
+    """Close a span; a tracer failure here is logged, never raised."""
+    try:
+        return bool(manager.__exit__(*exc_info))
+    except Exception:
+        logger.debug("Span failed to close", exc_info=True)
+        return False
 
 
 def set_attributes(current: Any, **attributes: Any) -> None:

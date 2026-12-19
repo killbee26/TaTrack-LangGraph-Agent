@@ -166,3 +166,59 @@ def test_graph_endpoint_renders(client):
     mermaid = client.get("/graph").json()["mermaid"]
     for name in ("normalize", "generate", "validate", "execute", "finalize"):
         assert name in mermaid
+
+
+# --- streaming chat endpoint -------------------------------------------
+
+def test_chat_endpoint_streams_sse(client):
+    """A real HTTP round trip through /api/chat, not just the generator
+    function in isolation - proves the route wiring, headers, and
+    streaming response type all work together."""
+    body = {"id": "http-thread", "messages": [
+        {"role": "user", "parts": [{"type": "text", "text": "candidates in Pune"}]}
+    ]}
+    with client.stream("POST", "/api/chat", json=body) as response:
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("text/event-stream")
+        assert response.headers.get("x-vercel-ai-ui-message-stream") == "v1"
+        lines = [line for line in response.iter_lines() if line.startswith("data:")]
+    assert lines, "no SSE data lines were received"
+    import json
+    # The last line is the [DONE] sentinel the reference SDK's own writer
+    # appends after `finish` - not JSON, so the real chunk to check is the
+    # second-to-last.
+    assert lines[-1].strip() == "data: [DONE]"
+    first = json.loads(lines[0][len("data:"):].strip())
+    last_chunk = json.loads(lines[-2][len("data:"):].strip())
+    assert first["type"] == "start"
+    assert last_chunk["type"] == "finish"
+
+
+def test_chat_endpoint_rejects_a_message_with_no_text():
+    client = _wire([GOOD])
+    body = {"id": "empty", "messages": [
+        {"role": "user", "parts": [{"type": "text", "text": ""}]}
+    ]}
+    response = client.post("/api/chat", json=body)
+    assert response.status_code == 422
+
+
+def test_chat_endpoint_extracts_the_latest_user_message():
+    """AI SDK sends the full history; only the newest user turn should
+    drive this request - older turns are already in our own checkpoint."""
+    from nl2sql.api import ChatRequest
+    request = ChatRequest.model_validate({
+        "id": "t", "messages": [
+            {"role": "user", "parts": [{"type": "text", "text": "first question"}]},
+            {"role": "assistant", "parts": [{"type": "text", "text": "an answer"}]},
+            {"role": "user", "parts": [{"type": "text", "text": "second question"}]},
+        ]})
+    assert request.latest_user_text() == "second question"
+
+
+def test_chat_request_falls_back_to_plain_content_field():
+    """Some clients send {role, content} rather than the parts array."""
+    from nl2sql.api import ChatRequest
+    request = ChatRequest.model_validate({
+        "id": "t", "messages": [{"role": "user", "content": "a plain question"}]})
+    assert request.latest_user_text() == "a plain question"

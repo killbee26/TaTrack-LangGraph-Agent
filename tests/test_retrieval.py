@@ -50,7 +50,9 @@ def test_link_produces_ddl(linker):
 def test_respects_max_tables(dictionary, store):
     tuned = RetrievalSettings(max_tables=2)
     result = SchemaLinker(dictionary, store, tuned).link("candidates and jobs")
-    assert len(result.tables) <= 2
+    business = [t for t in result.tables if not dictionary.is_lookup(t)]
+    assert len(business) <= 2
+    assert len(result.tables) <= 2 + tuned.max_lookup_tables
 
 
 def test_empty_question_yields_nothing(linker):
@@ -140,6 +142,82 @@ def test_lookup_detection_excludes_business_tables(linker):
     assert linker._is_lookup("candidate_statuses")
     assert not linker._is_lookup("candidates")
     assert not linker._is_lookup("projects")
+
+
+def test_lookups_do_not_take_business_table_slots(dictionary, store):
+    """A two-column `client_statuses` used to outscore `clients` for the
+    last slot, leaving the model nothing to join to."""
+    linker = SchemaLinker(dictionary, store, RetrievalSettings(max_tables=2))
+    tables = linker._top_tables(
+        {"projects": 0.8, "project_statuses": 0.7, "clients": 0.5})
+    # projects references project_statuses, so it rides along outside the
+    # two-table budget instead of taking clients' slot.
+    assert tables == ["projects", "clients", "project_statuses"]
+
+
+def test_unreferenced_lookup_is_dropped_unless_it_leads(dictionary, store):
+    linker = SchemaLinker(dictionary, store, RetrievalSettings(max_tables=1))
+    assert "candidate_statuses" not in linker._top_tables(
+        {"candidates": 0.9, "candidate_statuses": 0.5})
+    # Scoring above every business table means it IS the subject.
+    assert "candidate_statuses" in linker._top_tables(
+        {"candidates": 0.4, "candidate_statuses": 0.9})
+
+
+def test_lookup_score_credits_the_table_referencing_it(linker):
+    """'Stage' hits candidate_statuses; the stage lives on candidate_project."""
+    out = linker._credit_lookup_referrers(
+        {"pipeline": 0.078, "candidate_statuses": 0.078,
+         "candidate_project": 0.058})
+    assert out["candidate_project"] > out["pipeline"]
+
+
+def test_weaker_lookup_passes_no_credit(linker):
+    """A stray `candidate_statuses` hit lifted `candidate_project` over both
+    skill tables on "how many candidates know python"."""
+    out = linker._credit_lookup_referrers(
+        {"candidate_project": 0.050, "candidate_statuses": 0.025})
+    assert out["candidate_project"] == 0.050
+
+
+def test_traversal_tables_do_not_outrank_retrieved_ones(dictionary, store):
+    """`projects`, pulled in at 0.95x a weak `candidate_project`, used to
+    take the slot `skill_wise_experience` had earned."""
+    linker = SchemaLinker(dictionary, store, RetrievalSettings(max_tables=2))
+    scores = {"candidates": 0.063, "candidate_project": 0.062,
+              "projects": 0.059, "skill_wise_experience": 0.053}
+    added = {"projects": ("candidate_project",)}
+    tables = linker._top_tables(scores, (), added)
+    # candidate_project needs projects; the pair does not fit beside two
+    # tables, so both give way to the next retrieved table.
+    assert tables[:2] == ["candidates", "skill_wise_experience"]
+    assert "projects" not in tables
+
+
+def test_associative_table_brings_its_endpoint(dictionary, store):
+    linker = SchemaLinker(dictionary, store, RetrievalSettings(max_tables=3))
+    tables = linker._top_tables(
+        {"candidates": 0.06, "candidate_project": 0.05, "projects": 0.04},
+        (), {"projects": ("candidate_project",)})
+    assert tables[:3] == ["candidates", "candidate_project", "projects"]
+
+
+def test_junction_to_a_ranked_lookup_is_bundled(dictionary, store):
+    """`languages` is a lookup; its junction must still come along."""
+    linker = SchemaLinker(dictionary, store, RetrievalSettings(max_tables=2))
+    tables = linker._top_tables(
+        {"candidates": 0.09, "languages": 0.08, "candidate_language": 0.07,
+         "tags": 0.01, "candidate_tag": 0.009},
+        (), {"candidate_language": ("candidates", "languages"),
+             "candidate_tag": ("candidates", "tags")})
+    assert "candidate_language" in tables and "languages" in tables
+    assert "candidate_tag" not in tables
+
+
+def test_pinned_tables_survive_linking(linker):
+    out = linker.link("break that down by client",
+                      pinned=["projects", "project_statuses"])
+    assert "projects" in out.tables and "project_statuses" in out.tables
 
 
 def test_disconnected_component_is_dropped(linker):

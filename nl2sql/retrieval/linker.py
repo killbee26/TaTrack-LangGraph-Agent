@@ -96,13 +96,28 @@ class SchemaLinker:
         self.store = store
         self.settings = settings or RetrievalSettings()
         self.graph = dictionary.join_graph()
+        #: lookup -> the tables whose FKs point at it
+        self._referrers: dict[str, list[str]] = defaultdict(list)
+        for name in dictionary.tables:
+            for target in dictionary.referenced_tables(name):
+                if dictionary.is_lookup(target):
+                    self._referrers[target].append(name)
 
     # ------------------------------------------------------------------
 
     def link(self, question: str,
              entities: Optional[Sequence[str]] = None,
-             instruction: Optional[str] = None) -> LinkedSchema:
+             instruction: Optional[str] = None,
+             pinned: Sequence[str] = ()) -> LinkedSchema:
+        """Build the mini-DDL for one question.
+
+        `pinned` tables are always included and take their slots first. A
+        follow-up passes the previous turn's tables here, because "break
+        that down by client" names the new dimension but not the subject
+        it refers to.
+        """
         cfg = self.settings
+        pinned = [t for t in pinned if t in self.dictionary.tables]
 
         table_hits = self._search(question, DocKind.TABLE, cfg.table_top_k,
                                   entities, instruction)
@@ -112,6 +127,11 @@ class SchemaLinker:
                                   entities, instruction)
 
         scores = self._score_tables(table_hits, column_hits, value_hits)
+        if pinned:
+            # At the top score, so the component and band steps keep them.
+            top = max(scores.values(), default=1.0)
+            for name in pinned:
+                scores[name] = max(scores.get(name, 0.0), top)
         scores = self._keep_best_component(scores)
 
         # Prune the retrieved long tail BEFORE traversal, not after.
@@ -137,10 +157,13 @@ class SchemaLinker:
         # produced, and anything traversal adds afterwards is structurally
         # required rather than merely low-scoring.
         scores = self._apply_range_band(scores)
-        scores = self._add_junctions(scores)
-        scores = self._add_associative_endpoints(scores)
+        scores = self._credit_lookup_referrers(scores)
+        #: traversal-added table -> the tables it serves
+        added: dict[str, tuple[str, ...]] = {}
+        scores = self._add_junctions(scores, added)
+        scores = self._add_associative_endpoints(scores, added)
         scores = self._add_lookups(scores)
-        tables = self._top_tables(scores)
+        tables = self._top_tables(scores, pinned, added)
         columns = self._prune_columns(column_hits, tables)
 
         return LinkedSchema(
@@ -221,9 +244,122 @@ class SchemaLinker:
             logger.debug("Range band dropped: %s", sorted(dropped))
         return kept or scores
 
-    def _top_tables(self, scores: dict[str, float]) -> list[str]:
-        return [name for name, _ in
-                sorted(scores.items(), key=lambda i: -i[1])[:self.settings.max_tables]]
+    def _credit_lookup_referrers(self,
+                                 scores: dict[str, float]) -> dict[str, float]:
+        """Pass part of each lookup's score to the tables referencing it.
+
+        A lookup's hits are evidence for the table that uses the code:
+        "stage" matches `candidate_statuses`, but the stage lives on
+        `candidate_project`.
+
+        Runs AFTER the range band, so only referrers that earned a place on
+        their own are re-ranked. Before the band it rescued weak tables
+        instead: on "for each client, how many internal searches", the word
+        "client" matched `client_statuses`, the credit lifted
+        `pipeline_client` from 0.028 to 0.070, and its associative
+        endpoints then pushed `clients` out of the DDL.
+
+        Only a lookup scoring above its referrer passes credit on. A weaker
+        lookup is incidental: on "how many candidates know python" a stray
+        `candidate_statuses` hit lifted `candidate_project` over both skill
+        tables.
+        """
+        weight = self.settings.lookup_credit_weight
+        if weight <= 0:
+            return scores
+        credited = dict(scores)
+        for lookup, score in scores.items():
+            for referrer in self._referrers.get(lookup, []):
+                if referrer in scores and score > scores[referrer]:
+                    credited[referrer] += score * weight
+        return credited
+
+    def _top_tables(self, scores: dict[str, float],
+                    pinned: Sequence[str] = (),
+                    added: Optional[dict[str, tuple[str, ...]]] = None,
+                    ) -> list[str]:
+        """Business tables up to `max_tables`, then the lookups they use.
+
+        One shared budget let a lookup outscore the business table it
+        decodes and take its slot - the DDL then had `client_statuses` and
+        no `clients`. Lookups now ride along with a chosen table that
+        references them, under their own small budget. A lookup scoring
+        above every business table is the subject of the question ("list
+        the candidate statuses") and is kept on its own merit.
+
+        Tables in `added` came from traversal, not retrieval, and do not
+        compete on score: they enter in a bundle with the table that needs
+        them, and only if the whole bundle fits. Ranked on their inherited
+        scores they took the budget from tables retrieval found - on "how
+        many candidates know python", a weak `candidate_project` hit pulled
+        in `projects` at 0.95x its score, and the junction to `languages`
+        followed, leaving no slot for `skill_wise_experience`.
+        """
+        cfg = self.settings
+        added = added or {}
+        ranked = sorted(scores.items(), key=lambda i: -i[1])
+        business = [n for n, _ in ranked if not self.dictionary.is_lookup(n)]
+        lookups = [n for n, _ in ranked if self.dictionary.is_lookup(n)]
+
+        # Lookups walk the same ranking, without costing a slot, so a
+        # junction to one (`candidate_language` for `languages`) is bundled
+        # only once that lookup has ranked within the cut.
+        chosen: list[str] = []
+        reached: set[str] = set()
+        order = list(pinned)
+        order += [n for n, _ in ranked if n not in added and n not in order]
+        for name in order:
+            if name in chosen or name in reached:
+                continue
+            if name in lookups:
+                reached.add(name)
+                bundle = self._bundle(name, chosen, added, set(business),
+                                      reached)[1:]
+            else:
+                bundle = self._bundle(name, chosen, added, set(business),
+                                      reached)
+            if name in pinned or len(chosen) + len(bundle) <= cfg.max_tables:
+                chosen += bundle
+
+        top_business = max((scores[n] for n in chosen), default=0.0)
+        referenced = {t for name in chosen
+                      for t in self.dictionary.referenced_tables(name)}
+        extra = [n for n in pinned if n in lookups]
+        for name in lookups:
+            if len(extra) >= cfg.max_lookup_tables:
+                break
+            if name not in extra and (name in referenced
+                                      or scores[name] > top_business):
+                extra.append(name)
+        return chosen + extra
+
+    @staticmethod
+    def _bundle(name: str, chosen: Sequence[str],
+                added: dict[str, tuple[str, ...]],
+                available: set[str], lookups: set[str]) -> list[str]:
+        """`name` plus the traversal tables it makes necessary.
+
+        An associative endpoint is needed by the table that pulled it in; a
+        junction is needed once both tables it bridges are chosen. A lookup
+        in `lookups` counts as chosen - `languages` is a lookup, selected
+        after this through the junction that references it.
+        """
+        bundle = [name]
+        grew = True
+        while grew:
+            grew = False
+            have = set(chosen) | set(bundle)
+            reachable = have | lookups
+            for table, serves in added.items():
+                if table in have or table not in available:
+                    continue
+                endpoint_of = len(serves) == 1 and serves[0] in bundle
+                bridges = (len(serves) == 2 and set(serves) <= reachable
+                           and bool(set(serves) & set(bundle)))
+                if endpoint_of or bridges:
+                    bundle.append(table)
+                    grew = True
+        return bundle
 
     # ------------------------------------------------------------------
     # Graph traversal
@@ -268,7 +404,9 @@ class SchemaLinker:
             logger.debug("Disconnected, dropped: %s", sorted(dropped))
         return {name: scores[name] for name in best}
 
-    def _add_junctions(self, scores: dict[str, float]) -> dict[str, float]:
+    def _add_junctions(self, scores: dict[str, float],
+                       added: Optional[dict[str, tuple[str, ...]]] = None,
+                       ) -> dict[str, float]:
         """Insert bridge tables so two endpoints can actually be joined.
 
         Junction documents are never built - there is nothing about
@@ -282,6 +420,8 @@ class SchemaLinker:
                 junction = self.dictionary.junction_between(left, right)
                 if junction and junction not in scores:
                     scores[junction] = min(scores[left], scores[right]) * 0.9
+                    if added is not None:
+                        added[junction] = (left, right)
                     logger.debug("Junction %s bridges %s <-> %s",
                                  junction, left, right)
         return scores
@@ -307,12 +447,14 @@ class SchemaLinker:
             endpoints.append(target)
         return endpoints if len(endpoints) >= 2 else []
 
-    def _add_associative_endpoints(self,
-                                   scores: dict[str, float]) -> dict[str, float]:
+    def _add_associative_endpoints(
+            self, scores: dict[str, float],
+            added: Optional[dict[str, tuple[str, ...]]] = None,
+    ) -> dict[str, float]:
         if not scores:
             return scores
         for _ in range(2):  # two passes so A -> B -> C closes
-            added = False
+            grew = False
             threshold = (max(scores.values())
                          * self.settings.associative_closure_min_ratio)
             for table_name in list(scores):
@@ -322,20 +464,17 @@ class SchemaLinker:
                     if endpoint in scores:
                         continue
                     scores[endpoint] = scores[table_name] * 0.95
-                    added = True
+                    if added is not None:
+                        added[endpoint] = (table_name,)
+                    grew = True
                     logger.debug("Endpoint %s pulled in by %s",
                                  endpoint, table_name)
-            if not added:
+            if not grew:
                 break
         return scores
 
     def _is_lookup(self, table_name: str) -> bool:
-        """A small reference table whose purpose is to name a code."""
-        table = self.dictionary.tables.get(table_name)
-        if table is None or table.is_junction or len(table.columns) > 8:
-            return False
-        name_column = table.columns.get("name")
-        return bool(name_column and name_column.enumerable)
+        return self.dictionary.is_lookup(table_name)
 
     def _add_lookups(self, scores: dict[str, float]) -> dict[str, float]:
         """Follow FKs into code tables.
@@ -347,6 +486,9 @@ class SchemaLinker:
         code table. One hop only, and lookups only - following every FK
         would drag clients, users, and industries into every query touching
         projects.
+
+        These are candidates only: `_top_tables` keeps a lookup when a
+        CHOSEN table references it, which is not known until the cut.
         """
         if not scores:
             return scores
